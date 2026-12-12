@@ -1,6 +1,6 @@
 # qBittorrent 工具集
 
-本仓库包含三个 qBittorrent Web API 辅助脚本：跳过校验、tracker 错误分类打标签、tracker 域名批量替换。
+本仓库包含 qBittorrent Web API 辅助脚本，以及 PT 站点认领与浏览器登录态检查：跳过校验、tracker 错误分类打标签、tracker 域名批量替换、PT 认领。
 
 ## 脚本一览
 
@@ -8,6 +8,10 @@
 | ------------------------------- | -------------------------------------------------------- |
 | `qbittorrent-skip-hash-check.py` | 跳过种子校验 / 解除强制做种，支持预览与执行模式           |
 | `qbittorrent-tracker-tagger.py`  | 根据 tracker 返回的错误/警告信息分类种子并打标签          |
+| `pt_claim/wb_login_check.py`     | 用 Kimi WebBridge 检查 PT 站浏览器真实登录态              |
+| `pt_claim/claim_all.ps1`         | PT 站点认领一键入口                                       |
+
+PT 认领子模块的安装、配置、命令见 [`pt_claim/README.md`](pt_claim/README.md)。
 
 ---
 
@@ -36,10 +40,10 @@
 ## 环境要求
 
 - Python 3.6+
-- 依赖库：`requests`、`pandas`、`openpyxl`
+- 依赖库：`requests`、`pandas`、`openpyxl`；PT 认领模块另需 `pyyaml`
 
 ```bash
-pip install requests pandas openpyxl
+pip install requests pandas openpyxl pyyaml
 ```
 
 ## 鉴权方式

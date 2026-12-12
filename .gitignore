@@ -15,6 +15,14 @@ skip_check_backup/
 # Python 缓存
 __pycache__/
 
+# PT 认领模块：含 Cookie / qB API key / 站点数据，禁止入库
+pt_claim/config.yaml
+pt_claim/sites_mp.yaml
+pt_claim/logs/
+pt_claim/data/
+pt_claim/*.csv
+pt_claim/*.xlsx
+
 # 临时调试文件
 _collect_tmp.py
 _collect_result.txt

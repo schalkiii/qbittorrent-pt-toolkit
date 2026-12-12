@@ -2,12 +2,12 @@
 
 ## 项目定位
 
-qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名。
+qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名、PT 站点认领与浏览器登录态检查。
 
 ## 怎么跑起来
 
 ```bash
-pip install requests pandas openpyxl
+pip install requests pandas openpyxl pyyaml
 # 支持 API token（>=5.2.0，推荐）或 用户名+密码，token 优先
 python qbittorrent-skip-hash-check.py --host http://192.168.10.111:9091 --token qbt_xxx --filter checking --out checking.xlsx
 ```
@@ -16,7 +16,7 @@ python qbittorrent-skip-hash-check.py --host http://192.168.10.111:9091 --token 
 
 ## 技术栈
 
-Python 3 + requests + pandas + openpyxl。无测试、无构建，直接运行脚本。
+Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge。无测试框架，直接跑脚本；认领模块有 `unittest` 纯逻辑测试。
 
 ## 目录与约定
 
@@ -26,6 +26,14 @@ Python 3 + requests + pandas + openpyxl。无测试、无构建，直接运行�
 | `qbittorrent-skip-hash-check.py` | 跳过校验 / 解除强制做种（删除后重导入） |
 | `qbittorrent-tracker-tagger.py` | 按 tracker 错误信息分类打标签（7 类，只打标签不删除） |
 | `qbittorrent-tracker-url-replacer.py` | 批量替换 tracker 域名，保留 passkey |
+| `pt_claim/wb_login_check.py` | 用 Kimi WebBridge 检查浏览器真实登录态，输出 JSON/CSV |
+| `pt_claim/summarize_login.py` | 把登录态 JSON 汇总成中文异常清单 |
+| `pt_claim/pt_claim.py` | NexusPHP/认领池巡检与批量认领，认领后核对个人配额 |
+| `pt_claim/claim_viewclaims.py` | `viewclaims.php` 型认领，记录认领前后站点总数 |
+| `pt_claim/verify_claims.py` | 拿认领报告回站点对账，不只信脚本 `+N` |
+| `pt_claim/claim_all.ps1` | PT 认领一键入口 |
+
+PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitignore` 排除；细节看 `pt_claim/README.md`。
 
 ## 必守的坑（下次别再踩）
 
@@ -55,3 +63,5 @@ Python 3 + requests + pandas + openpyxl。无测试、无构建，直接运行�
   实测 8.09GB 种子 3.6s 完成且属性无损；**注意本地做种时长与上传量会被删除重加清零**。
 - 2026-11-10：跳过校验改为批量流水线（`--batch-size` 默认 50、`--limit` 小样本），
   先全部 add 再整批收敛复核；消除逐条串行等待与重复全量 `info` 拉取。
+- 2026-12-13：合入 PT 认领子模块 `pt_claim/`：浏览器登录态检查、NexusPHP/认领池认领、
+  `viewclaims.php` 认领、站点侧复核。配置、Cookie、日志、qB key 均在 `.gitignore` 排除。
