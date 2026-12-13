@@ -1,28 +1,29 @@
-# 浏览器登录态检查（2026-12-13）
+# 浏览器登录态检查（2026-12-13，便携版 Edge）
 
-用 Kimi WebBridge 打开 122 个有 Cookie 的 PT 站，按页面上的退出链接、用户链接、登录表单判断浏览器里是否真的登录。检查脚本是 `pt_claim/wb_login_check.py`，这里只记录结果，不含 Cookie。
+用 `C:\CommonTools\Edge\App\msedge.exe` 的便携版 Edge（数据目录 `C:\CommonTools\Edge\Data`）逐站打开 122 个有 Cookie 的 PT 站，按页面上的退出链接、用户链接、用户名标记和登录表单判断浏览器里是否真的登录。检查脚本是 `pt_claim/wb_login_check.py`，这里只记录结果，不含 Cookie。
 
 ## 汇总
 
 | 状态 | 数量 | 含义 |
 | --- | ---: | --- |
-| 登录有效 | 90 | 页面能看到当前账号或退出入口 |
-| 未登录 / Cookie 失效 | 6 | 打开就是登录页 |
+| 登录有效 | 96 | 页面能看到当前账号或退出入口 |
+| 未登录 / Cookie 失效 | 7 | 打开就是登录页 |
 | Cloudflare 验证 | 2 | 被人机验证挡住，不能当作 Cookie 失效 |
 | 打开超时 | 6 | 30 秒内没加载完，需换时间重试 |
 | 站点维护 | 1 | 站点自己关闭/维护 |
-| 无法判断 | 17 | 首页没有登录标记，或域名停泊、403、503、SPA |
+| 无法判断 | 10 | 首页没有登录标记，或域名停泊、403、SPA |
 
-## 明确未登录的 6 个站
+## 明确未登录的 7 个站
 
 - **GTK(pt.gtk.pw)**：https://pt.gtk.pw
+- **动漫花园**：https://dmhy.org
 - **吐鲁番**：https://pt.eastgame.org
 - **天雪**：https://skyeysnow.com
 - **星空**：https://star-space.net
 - **瓷器(hdchina.org)**：https://hdchina.org
 - **瓷器(hdwing.org)**：https://hdwing.org
 
-这 6 个站在浏览器里打开就是登录页，需要重新登录后再跑登录态检查。
+这 7 个站在浏览器里打开就是登录页，需要重新登录后再跑登录态检查。
 
 ## Cloudflare / 维护
 
@@ -41,45 +42,44 @@
 
 超时是页面 30 秒没加载完，不等于 Cookie 失效；这 6 个站复查后仍然超时。
 
-## 无法判断的 17 个站
+## 无法判断的 10 个站
 
 - **HDVIDEO(hdvideo.one)**：https://hdvideo.one（域名停泊）
-- **HUNO**：https://hawke.uno
-- **OldToons**：https://oldtoons.world
 - **OshenPT**：https://www.oshen.win
 - **Rousi**：https://rousi.pro
-- **Sunny**：https://sunnypt.top
-- **YemaPT**：https://www.yemapt.org
 - **aling**：https://pt.aling.de
 - **hdbao**：https://hdbao.cc
 - **iHDBits**：https://ihdbits.me
-- **动漫花园**：https://dmhy.org
 - **北邮人**：https://byr.pt
-- **可乐PT**：https://www.colapt.com
-- **朱雀**：https://zhuque.in
 - **猪猪**：https://piggo.me
-- **皇后**：https://open.cd（403，未授权 IP）
+- **皇后**：https://open.cd（403，未授权 IP：107.182.187.46）
 - **象站**：https://ptvicomo.net（页面一直 Redirecting）
 
-这些站要么首页不显示账号/退出入口，要么是域名停泊、403/503 或前端跳转，不能仅凭这次结果断言 Cookie 失效。需要登录后看用户菜单，或换用站点自己的 API 再判断。
+这些站要么首页不显示账号/退出入口，要么是域名停泊、403 或前端跳转，不能仅凭这次结果断言 Cookie 失效。需要登录后看用户菜单，或换用站点自己的 API 再判断。
 
-## 和上一轮“31 个 Cookie 失效”的差异
+## 便携版 Edge 复核记录
 
-上一轮只扫首页，把“首页没有登录标记”当成失效，误报较多。这次逐站打开浏览器页面，登录有效 90 个；明确登录页 6 个，Cloudflare 2 个，维护 1 个，超时 6 个，剩下 17 个无法判断。上一轮的 31 个里，很多这次都显示已登录，例如听听歌、家园、春天、彩虹岛、北洋园、天空、52pt、他吹吹风、海豹、海棠、萝莉、麒麟、学校、藏宝阁等。
+上一版用错了浏览器实例，结果里 90 个登录有效、17 个无法判断。这次改为便携版 Edge 后，重新检查了这 17 个无法判断的站：
+
+- **恢复为已登录**：Sunny、朱雀、YemaPT、HUNO、OldToons、可乐PT；此前 `我的pt` 也已恢复。
+- **确认未登录**：动漫花园。
+- **仍无法判断**：HDVIDEO(hdvideo.one)、OshenPT、Rousi、aling、hdbao、iHDBits、北邮人、猪猪、皇后、象站。
+
+便携版 Edge 里抽查猫站、学校、听听歌、家园、春天、彩虹岛、北洋园、天空，均返回 `Schalkiii`，说明这次用的是正确的浏览器配置。
 
 ## 复跑
 
 ```powershell
 cd D:\workspace\qbittorrent-skip-hash-check
 
-# 全部
-python pt_claim\wb_login_check.py
+# 全部站点，指定便携版 Edge 的 WebBridge
+python pt_claim\wb_login_check.py --session pt-login-portable
 
 # 只查异常站
-python pt_claim\wb_login_check.py --only "GTK(pt.gtk.pw),吐鲁番,天雪,星空,瓷器(hdchina.org),瓷器(hdwing.org)"
+python pt_claim\wb_login_check.py --only "GTK(pt.gtk.pw),动漫花园,吐鲁番,天雪,星空" --session pt-login-portable-retry
 
 # 汇总
-python pt_claim\summarize_login.py --report pt_claim\logs\login_check_20261213_merged.json
+python pt_claim\summarize_login.py --report pt_claim\logs\login_check_20261213_portable_merged.json
 ```
 
-检查过程中如果出现 `Another browser extension has opened its own panel`，说明浏览器里有密码管理器/翻译插件弹层，WebBridge 会拒绝操作整个页面；重启 WebBridge 后可恢复。本轮有 21 个站先被这个弹层挡成 `extension_blocked`，重启后重查，其中 12 个恢复为已登录，其余按实际状态重新归类。
+检查过程中如果出现 `Another browser extension has opened its own panel`，说明浏览器里有密码管理器/翻译插件弹层，WebBridge 会拒绝操作整个页面；先关闭对应标签，再重启 WebBridge 后重跑这些站。本轮 HDVIDEO 的域名停泊页会触发这个弹层，已单独排除。

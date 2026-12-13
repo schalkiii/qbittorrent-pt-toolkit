@@ -65,6 +65,18 @@ class LoginClassifyTests(unittest.TestCase):
             wb_login_check.classify({"cf": True}), ("cloudflare", False)
         )
 
+    def test_user_badge(self):
+        self.assertEqual(
+            wb_login_check.classify({"userBadge": "Schalkiii"}),
+            ("ok", True),
+        )
+
+    def test_login_link_without_user(self):
+        self.assertEqual(
+            wb_login_check.classify({"loginLink": True}),
+            ("login_required", False),
+        )
+
     def test_chinese_welcome(self):
         self.assertEqual(
             wb_login_check.classify({"body": "欢迎回来, Schalkiii [退出]"}),

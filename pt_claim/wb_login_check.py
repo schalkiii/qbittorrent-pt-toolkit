@@ -35,14 +35,17 @@ JS = r"""
   const html = document.documentElement ? document.documentElement.innerHTML : '';
   const q = (sel) => document.querySelector(sel);
   const logout = !!q('a[href*="logout.php"], a[href*="logout"]');
-  const userLinks = [...document.querySelectorAll('a[href*="userdetails.php?id="]')];
+  const userLinks = [...document.querySelectorAll(
+    'a[href*="userdetails.php?id="], a[href*="/users/"], a[href*="/user/"], a[href*="/account"], a[href*="/profile"], a[href*="/usercp"]'
+  )].filter(a => !/login|logout|register|signup/i.test(a.href));
   const userLink = userLinks.find(a => {
     const s = (a.innerText || '').trim();
     return s && s.length <= 24 && !/个人|中心|控制面板|profile|user cp/i.test(s);
   }) || userLinks[0];
   const loginForm = !!q('form[action*="login.php"], form[action*="takelogin"], input[name="username"][type="text"], input[name="password"][type="password"]');
-  const loginLink = !!q('a[href*="login.php"]');
+  const loginLink = !!q('a[href*="login.php"], a[href*="/user/login"], a[href*="/login"]');
   const welcome = (txt.match(/欢迎回来[，,\s]*([^\s\[\]]+)/) || [])[1] || '';
+  const userBadge = (txt.match(/([A-Za-z0-9_]{3,24})\s*\[(\d{2,})\]/) || [])[1] || '';
   const bodyLower = txt.toLowerCase();
   const cf = /just a moment|checking your browser|cf-chl|attention required|cloudflare/i.test(txt + ' ' + document.title);
   const ddos = /ddos-guard|ddos protection/i.test(txt + ' ' + document.title);
@@ -54,6 +57,7 @@ JS = r"""
     logout,
     userLink: !!userLink,
     userText: userLink ? (userLink.innerText || '').trim().slice(0, 40) : '',
+    userBadge,
     welcome,
     loginForm,
     loginLink,
@@ -85,6 +89,10 @@ def classify(page: dict) -> tuple[str, bool]:
         return "ddos_guard", False
     if page.get("loginForm") or "login.php" in (page.get("u") or "") or "登录" in (page.get("t") or ""):
         return "login_required", False
+    if page.get("loginLink") and not page.get("userLink"):
+        return "login_required", False
+    if page.get("userBadge"):
+        return "ok", True
     if any(x in text for x in ("欢迎回来", "歡迎回來", "退出", "登出", "logout")):
         return "ok", True
     if page.get("maintenance"):

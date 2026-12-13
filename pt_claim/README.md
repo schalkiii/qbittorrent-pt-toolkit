@@ -46,6 +46,8 @@ downloader:
 ~/.kimi-webbridge/bin/kimi-webbridge status
 ```
 
+本机要检查的是 `C:\CommonTools\Edge\App\msedge.exe` 便携版（数据目录 `C:\CommonTools\Edge\Data`），不是系统安装版 Edge。启动便携版后，WebBridge 才会读到正确的 Cookie；如果同时开着别的 Edge，先在任务管理器里关掉错误实例。
+
 全部站点顺序检查，单站约 7–30 秒，122 站大约 20–40 分钟；可以先用 `--only` 抽查，或分批 `--start/--limit` 跑。
 
 ```powershell
