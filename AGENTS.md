@@ -25,7 +25,7 @@ python -m unittest discover -s pt_claim\tests -v
 
 ## 技术栈
 
-Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge。qB 脚本没有独立测试；PT 子模块有 `unittest` 纯逻辑测试，共 31 条。
+Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge，唐PT 红包计划任务默认走无头 HTTP（Cookie + 站点 PoW 降级校验）。qB 脚本没有独立测试；PT 子模块有 `unittest` 纯逻辑测试，共 40 条。
 
 ## 目录与约定
 
@@ -42,7 +42,7 @@ Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览�
 | `pt_claim/claim_viewclaims.py` | `viewclaims.php` 型认领，记录认领前后站点总数 |
 | `pt_claim/verify_claims.py` | 拿认领报告回站点对账，不只信脚本 `+N` |
 | `pt_claim/monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
-| `pt_claim/tangpt_redpacket.py` | 唐PT 红包辅助领取（Kimi WebBridge 驱动真实浏览器 UI，支持单次和守护） |
+| `pt_claim/tangpt_redpacket.py` | 唐PT 红包领取：`--http` 无头模式（Cookie + 站点 PoW 降级校验）或 Kimi WebBridge 浏览器 UI，支持单次和守护 |
 | `pt_claim/tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 的启动脚本 |
 | `pt_claim/claim_all.ps1` | PT 认领一键入口 |
 | `pt_claim/reports/` | 历史登录态检查、认领复核和月报成稿 |
@@ -78,3 +78,4 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - 2026-12-13：新增 `pt_claim/monthly_report.py`，从站内短讯详情生成月度认领/奖励报告；天枢认领页 85→416（累计 +331），其余受官种下载/种子状态限制；天枢剩余候选多为“名额上限”或“还不能被认领”。
 - 2026-12-13：目录整理为 `qbtools/`（qB 脚本）、`pt_claim/`（PT 工具）、`pt_claim/reports/`（历史报告）、`docs/`（详细文档）；GitHub 仓库名改为 `qbittorrent-pt-toolkit`。
 - 2026-12-21：唐PT 红包脚本合入 `pt_claim/tangpt_redpacket.py`，启动脚本为 `pt_claim/tangpt_redpacket_daily.ps1`；日志移到 `pt_claim/logs/`，飞书 Webhook 移到 `pt_claim/data/tangpt_feishu_webhook.txt`（均不入库）。计划任务 `TangPT_RedPacket_Daily` 改为调用仓库内启动脚本；新增 9 条红包判定逻辑测试。
+- 2026-12-21：唐PT 红包新增 `--http` 无头模式（从 `pt_claim/data/sites_edge.yaml` 读 Cookie，PoW 降级校验换令牌），计划任务启动脚本默认改为 `--http`，不再检查 WebBridge 端口；`-Browser` 可切回浏览器模式。实测一次领取 20 个红包、+226,473 魔力；红包脚本测试增至 18 条，全套 40 条通过。

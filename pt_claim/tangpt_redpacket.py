@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-唐PT (www.tangpt.top) 红包辅助领取脚本 —— 基于 kimi webbridge 的真实浏览器 UI 点击。
+唐PT (www.tangpt.top) 红包辅助领取脚本 —— 默认基于 kimi webbridge 的真实浏览器 UI 点击，
+另提供 --http 无头模式：直接从 sites_edge.yaml 读取 Cookie 调站点接口，用站点自带的 PoW
+降级校验（challenge fallback=1）换校验令牌，不启动浏览器、不依赖 Kimi WebBridge。
 
 设计边界（重要）：
-  1. 不直接调用 /api/redpacket/claim，不构造 X-RedPacket-Token / X-RedPacket-Device，
-     不处理 PoW、不模拟 Turnstile。所有校验由站点在真实浏览器内按自身逻辑完成。
+  1. 默认（浏览器）模式不直接调用 /api/redpacket/claim，不构造 X-RedPacket-Token / X-RedPacket-Device，
+     不处理 PoW、不模拟 Turnstile，所有校验由站点在真实浏览器内按自身逻辑完成。
+     --http 模式会直调领取接口并走 PoW 降级校验（2026-12-21 用户选定），但不代勾人工确认，
+     遇到 require_confirm 或要求 Turnstile 时停止本轮并退避。
   2. 站点在检测到「较快的领取行为」时会弹出「本人操作，非脚本自动点击」确认框。
      脚本绝不代为勾选或绕过；守护模式下会退避等待，连续多次仍需人工时自动停止。
   3. 直接导航首页 index.php（顶层文档）。index.php 因 challenges.cloudflare.com 外链脚本
@@ -36,16 +40,20 @@
 Windows 计划任务 TangPT_RedPacket_Daily 每天 00:00 调用 pt_claim/tangpt_redpacket_daily.ps1 启动守护。
 
 用法：
-  # 单次模式
+  # 单次模式（浏览器）
   python tangpt_redpacket.py --max 20 --min-delay 6 --max-delay 10
+  # 单次模式（无头 HTTP）
+  python tangpt_redpacket.py --http --max 20 --min-delay 6 --max-delay 10
   # 守护模式（无人值守，持续巡检，新红包出现即领）
   python tangpt_redpacket.py --watch --until 23:59
+  python tangpt_redpacket.py --watch --http --until 23:59
   python tangpt_redpacket.py --watch --duration-minutes 420 --idle-interval 180
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -53,18 +61,28 @@ import re
 import sys
 import time
 import urllib.request
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import requests
 
 DAEMON_URL = "http://127.0.0.1:10086/command"
 SESSION_NAME = "tangpt-redpacket"
 LANDING_PAGE = "https://www.tangpt.top/index.php"
+SITE_ORIGIN = "https://www.tangpt.top"
 # 仓库内固定位置：日志与 PID 写入 pt_claim/logs/，飞书 Webhook 放在 pt_claim/data/（均已在 .gitignore 排除）
 BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = BASE_DIR / "logs"
 LOG_PATH = LOG_DIR / "tangpt_redpacket.log"
 PID_PATH = LOG_DIR / "tangpt_redpacket.pid"
 FEISHU_WEBHOOK_PATH = BASE_DIR / "data" / "tangpt_feishu_webhook.txt"
+COOKIE_FILE = BASE_DIR / "data" / "sites_edge.yaml"
+HTTP_STATE_PATH = BASE_DIR / "data" / "tangpt_http_state.json"
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
 
 # 直接导航 index.php（顶层文档），不再用 iframe 包裹；navigate 的 load 超时由 ensure_page 容忍。
 
@@ -364,6 +382,266 @@ def probe_no_packets() -> bool:
     )
 
 
+class LoginExpiredError(RuntimeError):
+    """站点 Cookie 失效。"""
+
+
+class HumanVerifyRequired(RuntimeError):
+    """站点要求本人确认或 Turnstile，无头模式不绕过。"""
+
+
+def load_cookie_from_sites_yaml(path: Path) -> str:
+    """从 sites_edge.yaml 中取唐PT（www.tangpt.top）条目的 Cookie。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    idx = text.find("url: https://www.tangpt.top")
+    if idx < 0:
+        return ""
+    start = text.rfind("- name:", 0, idx)
+    end = text.find("\n- name:", idx)
+    block = text[start:end if end != -1 else len(text)]
+    match = re.search(r"^\s*cookie:\s*(.+)$", block, re.M)
+    if not match:
+        return ""
+    return match.group(1).strip().strip("'\"")
+
+
+def has_leading_zero_bits(hex_digest: str, bits: int) -> bool:
+    bits = max(int(bits or 0), 0)
+    if bits == 0:
+        return True
+    full_nibbles, remaining = divmod(bits, 4)
+    if hex_digest[:full_nibbles] != "0" * full_nibbles:
+        return False
+    if remaining == 0:
+        return True
+    return (int(hex_digest[full_nibbles], 16) >> (4 - remaining)) == 0
+
+
+def solve_pow(salt: str, challenge_id: str, difficulty_bits: int, timeout_seconds: float = 25.0) -> int:
+    """按站点前端 redpacket-pow-worker.js 的规则解 PoW：sha256(salt:challenge_id:nonce) 前导零位数达标。"""
+    prefix = f"{salt}:{challenge_id}:"
+    started = time.monotonic()
+    nonce = 0
+    while True:
+        digest = hashlib.sha256(f"{prefix}{nonce}".encode("utf-8")).hexdigest()
+        if has_leading_zero_bits(digest, difficulty_bits):
+            return nonce
+        nonce += 1
+        if nonce % 50000 == 0 and time.monotonic() - started > timeout_seconds:
+            raise TimeoutError("PoW 计算超时")
+
+
+def parse_magic_value(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value or "").split(".")[0]
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def classify_site_message(message: str) -> str:
+    """把站点返回的提示归类：daily_limit / human / skip / error。"""
+    text = str(message or "")
+    if re.search(r"每天最多领\s*\d+|已经领取\s*\d+\s*个|daily[_ -]?limit", text, re.I):
+        return "daily_limit"
+    if re.search(r"本人操作|非脚本自动点击|需要.*确认|人工验证", text):
+        return "human"
+    if re.search(r"已被抢完|抢完|刷新最新|已领过|不能领取自己的|已过期|已领完|不能重复|已经领取过", text):
+        return "skip"
+    return "error"
+
+
+class TangptHTTP:
+    """无头 HTTP 客户端：Cookie 来自 sites_edge.yaml，PoW 降级校验换取领取令牌。"""
+
+    def __init__(self, cookie_file: Path = COOKIE_FILE, state_path: Path = HTTP_STATE_PATH):
+        ck_val = load_cookie_from_sites_yaml(Path(cookie_file))
+        if not ck_val:
+            raise RuntimeError(f"未在 {cookie_file} 中找到唐PT Cookie")
+        self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": DEFAULT_UA,
+                "Cookie": ck_val,
+                "Referer": LANDING_PAGE,
+                "Origin": SITE_ORIGIN,
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+            }
+        )
+        self.state_path = Path(state_path)
+        self.state = self._load_state()
+        if not self.state.get("device_id"):
+            self.state["device_id"] = str(uuid.uuid4())
+            self._save_state()
+
+    def _load_state(self) -> dict:
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _save_state(self) -> None:
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        data: dict | None = None,
+        headers: dict | None = None,
+        timeout: int = 30,
+    ):
+        url = SITE_ORIGIN + path
+        try:
+            resp = self.session.request(
+                method, url, data=data, headers=headers or {}, timeout=timeout, allow_redirects=False
+            )
+        except requests.RequestException as exc:
+            raise RuntimeError(f"网络请求失败（{type(exc).__name__}: {exc}）") from exc
+        location = resp.headers.get("Location", "")
+        if resp.status_code in (301, 302, 303, 307, 308) or "login.php" in location:
+            raise LoginExpiredError("登录会话已失效：Cookie 无效或已过期，需要重新导出 sites_edge.yaml")
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = None
+        if resp.status_code == 401 or (
+            isinstance(payload, dict) and "Unauthenticated" in str(payload.get("msg", ""))
+        ):
+            raise LoginExpiredError("登录会话已失效：Cookie 无效或已过期，需要重新导出 sites_edge.yaml")
+        return resp.status_code, payload, resp.text
+
+    @staticmethod
+    def _payload_error(payload, text: str) -> str:
+        if isinstance(payload, dict):
+            message = payload.get("message") or payload.get("msg")
+            if message:
+                return str(message)
+        return text[:160]
+
+    def latest(self) -> dict:
+        status, payload, text = self._request("GET", "/api/redpacket/latest")
+        if status != 200 or not isinstance(payload, dict):
+            raise RuntimeError(f"latest 接口异常：HTTP {status} {text[:120]}")
+        if payload.get("ret") not in (None, 0) or payload.get("ok") is False:
+            raise RuntimeError(f"latest 接口返回失败：{self._payload_error(payload, text)}")
+        return payload
+
+    def detail(self, packet_id: int) -> dict | None:
+        status, payload, _text = self._request("GET", f"/api/redpacket/detail/{packet_id}")
+        if status == 200 and isinstance(payload, dict):
+            return payload
+        return None
+
+    def clear_token(self) -> None:
+        for key in ("token", "token_id", "token_expires_at", "token_max_uses", "token_used"):
+            self.state.pop(key, None)
+        self._save_state()
+
+    def _token_valid(self) -> bool:
+        if not self.state.get("token"):
+            return False
+        expires_at = int(self.state.get("token_expires_at") or 0)
+        max_uses = int(self.state.get("token_max_uses") or 0)
+        used = int(self.state.get("token_used") or 0)
+        if expires_at and time.time() >= expires_at - 5:
+            return False
+        if max_uses and used >= max_uses:
+            return False
+        return True
+
+    def ensure_token(self) -> str | None:
+        if self._token_valid():
+            return self.state["token"]
+        self.clear_token()
+        device = self.state["device_id"]
+        status, payload, text = self._request(
+            "POST",
+            "/api/redpacket/antibot/challenge",
+            data={"fallback": 1},
+            headers={"X-RedPacket-Device": device},
+        )
+        if status != 200 or not isinstance(payload, dict):
+            raise RuntimeError(f"antibot challenge 异常：HTTP {status} {text[:120]}")
+        if payload.get("ret") not in (None, 0) or payload.get("ok") is False:
+            raise RuntimeError(f"antibot challenge 返回失败：{self._payload_error(payload, text)}")
+        mode = payload.get("mode")
+        if mode == "disabled":
+            return None
+        if payload.get("require_confirm"):
+            raise HumanVerifyRequired("站点要求本人确认（「本人操作，非脚本自动点击」），未自动勾选，停止本轮。")
+        if mode != "pow":
+            raise HumanVerifyRequired(f"站点要求 {mode} 校验，PoW 降级通道不可用，停止本轮。")
+        nonce = solve_pow(payload["salt"], payload["challenge_id"], int(payload.get("difficulty_bits") or 12))
+        vstatus, vpayload, vtext = self._request(
+            "POST",
+            "/api/redpacket/antibot/verify",
+            data={"challenge_id": payload["challenge_id"], "mode": "pow", "nonce": nonce, "confirm": 0},
+            headers={"X-RedPacket-Device": device},
+        )
+        if vstatus != 200 or not isinstance(vpayload, dict) or not vpayload.get("token"):
+            reason = self._payload_error(vpayload, vtext) if isinstance(vpayload, dict) else vtext[:120]
+            raise RuntimeError(f"antibot verify 未通过：HTTP {vstatus} {reason}")
+        self.state.update(
+            {
+                "token": vpayload["token"],
+                "token_id": vpayload.get("token_id", ""),
+                "token_expires_at": int(vpayload.get("expires_at") or 0),
+                "token_max_uses": int(vpayload.get("max_uses") or 0),
+                "token_used": 0,
+            }
+        )
+        self._save_state()
+        return self.state["token"]
+
+    def claim(self, packet_id: int) -> dict:
+        last_message = ""
+        for attempt in range(2):
+            tok_val = self.ensure_token()
+            headers = {"X-RedPacket-Device": self.state["device_id"]}
+            if tok_val:
+                headers["X-RedPacket-Token"] = tok_val
+            status, payload, text = self._request(
+                "POST", "/api/redpacket/claim", data={"packet_id": packet_id}, headers=headers, timeout=60
+            )
+            if status == 428:
+                self.clear_token()
+                last_message = self._payload_error(payload, text) if isinstance(payload, dict) else text[:120]
+                if attempt == 0:
+                    continue
+                return {"ok": False, "message": last_message or "站点要求重新人机验证"}
+            if (
+                status == 200
+                and isinstance(payload, dict)
+                and payload.get("ret") in (None, 0)
+                and payload.get("ok") is not False
+                and ("magic_amount" in payload or payload.get("ok") is True)
+            ):
+                if tok_val and int(self.state.get("token_max_uses") or 0):
+                    self.state["token_used"] = int(self.state.get("token_used") or 0) + 1
+                    if self.state["token_used"] >= int(self.state.get("token_max_uses") or 0):
+                        self.clear_token()
+                    else:
+                        self._save_state()
+                return payload
+            message = self._payload_error(payload, text) if isinstance(payload, dict) else f"HTTP {status} {text[:120]}"
+            return {"ok": False, "message": message, "_status": status}
+        return {"ok": False, "message": last_message or "领取失败"}
+
+
 def ensure_page() -> dict:
     """重建标签页并直接加载 index.php 顶层文档；加载挂起时用站点只读接口判定是否真的无红包。"""
     try:
@@ -562,6 +840,130 @@ def run_batch(
     return claimed, total, "limit"
 
 
+def run_batch_http(
+    client: TangptHTTP,
+    max_claims: int,
+    min_delay: float,
+    max_delay: float,
+    verbose: bool = True,
+) -> tuple[int, int, str]:
+    """无头模式执行一轮领取，返回 (成功个数, 魔力值合计, 结束原因)。"""
+    latest = client.latest()
+    if latest.get("enabled") is False:
+        if verbose:
+            log("巡检：站点红包功能已关闭")
+        return 0, 0, "empty"
+    items = latest.get("items") or []
+    if not items:
+        if verbose:
+            log("巡检：接口无红包（无头模式）")
+        return 0, 0, "empty"
+    total_count = latest.get("total_packet_count") or len(items)
+    if verbose:
+        log(f"巡检：接口发现 {total_count} 个可领取红包（无头模式）")
+
+    queue: list[int] = []
+    for item in items:
+        try:
+            queue.append(int(item.get("id")))
+        except (TypeError, ValueError):
+            continue
+    random.shuffle(queue)
+    claimed = 0
+    total = 0
+    failures = 0
+    skipped: set[int] = set()
+
+    for packet_id in queue:
+        if claimed >= max_claims:
+            return claimed, total, "limit"
+        if packet_id in skipped:
+            continue
+
+        # 领取前先看详情：已抢完/已停止/本人已领过的直接跳过，不消耗校验令牌
+        try:
+            detail = client.detail(packet_id)
+        except LoginExpiredError:
+            raise
+        except Exception:
+            detail = None
+        if isinstance(detail, dict) and isinstance(detail.get("packet"), dict):
+            packet = detail["packet"]
+            if detail.get("claimed_by_me"):
+                log(f"红包 {packet_id} 已经领取过，跳过。")
+                skipped.add(packet_id)
+                continue
+            remain = int(packet.get("remain_count") or 0)
+            if packet.get("status") != "open" or remain <= 0:
+                log(f"红包 {packet_id} 已被抢完或已结束（状态={packet.get('status')}，剩余={remain}），跳过。")
+                skipped.add(packet_id)
+                continue
+
+        try:
+            result = client.claim(packet_id)
+        except HumanVerifyRequired as exc:
+            log(str(exc))
+            return claimed, total, "human"
+        except LoginExpiredError:
+            raise
+        except Exception as exc:
+            message = str(exc)
+            kind = classify_site_message(message)
+            if kind == "daily_limit":
+                log(f"站点提示已达每日领取上限：{message[:120]} —— 本轮停止。")
+                return claimed, total, "daily_limit"
+            if kind == "human":
+                log(f"站点要求本人验证：{message[:120]} —— 本轮停止。")
+                return claimed, total, "human"
+            failures += 1
+            log(f"红包 {packet_id} 领取异常 | {type(exc).__name__}: {message[:120]}")
+            if failures >= 3:
+                log("连续 3 次领取异常，本轮结束。")
+                return claimed, total, "stalled"
+            continue
+
+        if result.get("ok") is not False:
+            value = parse_magic_value(result.get("magic_amount"))
+            claimed += 1
+            total += value
+            failures = 0
+            log(f"第 {claimed} 个 | 红包 {packet_id} | +{value:,} 魔力 | 累计 +{total:,}")
+        else:
+            message = str(result.get("message") or "未知错误")
+            kind = classify_site_message(message)
+            if kind == "daily_limit":
+                log(f"站点提示已达每日领取上限：{message[:120]} —— 本轮停止。")
+                return claimed, total, "daily_limit"
+            if kind == "human":
+                log(f"站点要求本人验证：{message[:120]} —— 本轮停止。")
+                return claimed, total, "human"
+            if kind == "skip":
+                log(f"红包 {packet_id} 跳过（{message[:100]}）")
+                skipped.add(packet_id)
+                failures = 0
+                continue
+            failures += 1
+            log(f"红包 {packet_id} 未确认结果 | {message[:120]}")
+            if failures >= 3:
+                log("连续 3 次未确认结果，本轮结束。")
+                return claimed, total, "stalled"
+            continue
+
+        time.sleep(random.uniform(min_delay, max_delay))
+
+    if claimed >= max_claims:
+        return claimed, total, "limit"
+    try:
+        again = client.latest()
+    except Exception:
+        again = {}
+    if again.get("items"):
+        return claimed, total, "limit"
+    if claimed > 0:
+        return claimed, total, "empty"
+    return claimed, total, "stale_banner"
+
+
 def parse_deadline(args) -> datetime:
     if args.duration_minutes:
         return datetime.now() + timedelta(minutes=args.duration_minutes)
@@ -572,9 +974,10 @@ def parse_deadline(args) -> datetime:
     return deadline
 
 
-def watch(args, deadline: datetime) -> int:
+def watch(args, deadline: datetime, http_client: TangptHTTP | None = None) -> int:
+    mode = "无头HTTP" if http_client is not None else "浏览器"
     log(
-        f"守护启动：截止 {deadline.strftime('%Y-%m-%d %H:%M:%S')}，"
+        f"守护启动（模式={mode}）：截止 {deadline.strftime('%Y-%m-%d %H:%M:%S')}，"
         f"空闲巡检 {args.idle_interval}s，挂起退避 {args.stall_cooldown}s，"
         f"人工退避 {args.cooldown}s，单轮上限 {args.batch_max}，日上限预警 {args.daily_warn}（站点每日上限 300）"
     )
@@ -594,10 +997,19 @@ def watch(args, deadline: datetime) -> int:
             rounds += 1
             quiet_empty = empty_rounds % 10 != 0
             try:
-                wb("list_tabs", {})
-                claimed, bonus, reason = run_batch(
-                    args.batch_max, args.min_delay, args.max_delay, verbose=not quiet_empty
-                )
+                if http_client is not None:
+                    claimed, bonus, reason = run_batch_http(
+                        http_client,
+                        args.batch_max,
+                        args.min_delay,
+                        args.max_delay,
+                        verbose=not quiet_empty,
+                    )
+                else:
+                    wb("list_tabs", {})
+                    claimed, bonus, reason = run_batch(
+                        args.batch_max, args.min_delay, args.max_delay, verbose=not quiet_empty
+                    )
                 total_claimed += claimed
                 total_bonus += bonus
                 daily_claimed += claimed
@@ -625,7 +1037,8 @@ def watch(args, deadline: datetime) -> int:
 
                 if reason == "daily_limit":
                     log("今日领取已达每日上限（站点提示），守护停止。明日 0 点重置后可重新启动。")
-                    close_browser_session()
+                    if http_client is None:
+                        close_browser_session()
                     stop_reason = "daily_limit"
                     break
 
@@ -648,18 +1061,18 @@ def watch(args, deadline: datetime) -> int:
             except Exception as exc:
                 msg = str(exc)
                 if "登录会话已失效" in msg:
-                    log("守护停止：站点登录状态已失效，请本人在浏览器重新登录后重启守护。")
+                    log("守护停止：站点登录状态已失效，请更新 Cookie 或重新登录后重启守护。")
                     stop_reason = "login_expired"
                     break
                 load_fault = any(
                     key in msg
-                    for key in ("组件未就绪", "page load timeout", "TimeoutError", "HTTP Error 502")
+                    for key in ("组件未就绪", "page load timeout", "TimeoutError", "HTTP Error 502", "网络请求失败", "接口异常")
                 )
                 if load_fault:
                     consecutive_unready += 1
                     wait = min(60 * (2 ** min(consecutive_unready - 1, 2)), 180)
                     log(f"页面加载故障（第 {consecutive_unready} 次，{wait}s 后重试）：{msg[:120]}")
-                    if consecutive_unready == 2:
+                    if consecutive_unready == 2 and http_client is None:
                         log("连续 2 次加载故障，重建浏览器会话以清除卡死标签页。")
                         try:
                             wb("close_session", {})
@@ -693,7 +1106,7 @@ def watch(args, deadline: datetime) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="唐PT 红包辅助领取（真实浏览器 UI 点击）")
+    parser = argparse.ArgumentParser(description="唐PT 红包辅助领取（真实浏览器 UI 点击 / 无头 HTTP）")
     parser.add_argument("--max", type=int, default=12, help="单次模式最多领取个数（默认 12）")
     parser.add_argument("--min-delay", type=float, default=6.0, help="每个红包最小间隔秒数")
     parser.add_argument("--max-delay", type=float, default=10.0, help="每个红包最大间隔秒数")
@@ -705,11 +1118,25 @@ def main() -> int:
     parser.add_argument("--stall-cooldown", type=int, default=45, help="校验挂起后重建页面的退避秒数")
     parser.add_argument("--batch-max", type=int, default=20, help="守护模式单轮最多领取个数")
     parser.add_argument("--daily-warn", type=int, default=280, help="当日领取数预警阈值（站点上限 300）")
+    parser.add_argument("--http", action="store_true", help="无头模式：用 Cookie 直调站点接口并走 PoW 降级校验，不启动浏览器")
+    parser.add_argument(
+        "--cookie-file",
+        default=str(COOKIE_FILE),
+        help="无头模式读取的 Cookie 文件（默认 pt_claim/data/sites_edge.yaml）",
+    )
     args = parser.parse_args()
 
     if args.min_delay < 2 or args.max_delay < args.min_delay:
         log("间隔参数不合理：--min-delay 至少 2 秒，且 --max-delay 不得小于 --min-delay。")
         return 1
+
+    http_client = None
+    if args.http:
+        try:
+            http_client = TangptHTTP(Path(args.cookie_file))
+        except Exception as exc:
+            log(f"无头模式初始化失败：{exc}")
+            return 1
 
     if args.watch:
         deadline = parse_deadline(args)
@@ -718,9 +1145,22 @@ def main() -> int:
             PID_PATH.write_text(str(os.getpid()), encoding="utf-8")
         except OSError:
             pass
-        return watch(args, deadline)
+        return watch(args, deadline, http_client)
 
-    log(f"单次模式启动：最多领取 {args.max} 个，间隔 {args.min_delay}~{args.max_delay} 秒")
+    mode = "无头HTTP" if http_client is not None else "浏览器"
+    log(f"单次模式启动（{mode}）：最多领取 {args.max} 个，间隔 {args.min_delay}~{args.max_delay} 秒")
+    started = datetime.now()
+    if http_client is not None:
+        try:
+            claimed, total, reason = run_batch_http(http_client, args.max, args.min_delay, args.max_delay)
+        except Exception as exc:
+            log(f"结束：{type(exc).__name__}: {exc}")
+            return 1
+        daily_claimed, daily_bonus = load_daily_progress()
+        log(f"结束：成功 {claimed} 个，合计 +{total:,} 魔力值（状态={reason}）。")
+        notify_feishu("single", started, 1, claimed, total, daily_claimed, daily_bonus)
+        return 0
+
     try:
         wb("list_tabs", {})
     except Exception as exc:
@@ -728,7 +1168,6 @@ def main() -> int:
         log("请先确认 daemon 运行且浏览器扩展已连接：~/.kimi-webbridge/bin/kimi-webbridge status")
         return 1
 
-    started = datetime.now()
     claimed, total, reason = run_batch(args.max, args.min_delay, args.max_delay)
     daily_claimed, daily_bonus = load_daily_progress()
     if reason == "daily_limit":

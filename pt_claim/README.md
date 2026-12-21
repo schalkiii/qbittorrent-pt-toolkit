@@ -15,7 +15,7 @@
 | `claim_viewclaims.py` | 猫站/学校这类 `viewclaims.php` 型认领，带认领前后总数复核 |
 | `verify_claims.py` | 拿历史报告回站点对账，检查报告里的 `+N` 是否真实 |
 | `monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
-| `tangpt_redpacket.py` | 唐PT 红包辅助领取（Kimi WebBridge 驱动真实浏览器 UI 点击，支持单次和守护模式） |
+| `tangpt_redpacket.py` | 唐PT 红包领取：支持无头 HTTP 模式（Cookie + 站点 PoW 降级校验，计划任务默认）和 Kimi WebBridge 浏览器模式 |
 | `tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用的启动脚本 |
 | `reports/MONTHLY_REPORT_20261213.md` | 2026-06～2026-11 月度认领汇总和逐站明细 |
 | `reports/MONTHLY_REWARD_REPORT_20261213.md` | 同期魔力/工分/爆米花等奖励报告 |
@@ -163,26 +163,31 @@ python -m unittest pt_claim.tests.test_monthly_report -v
 
 ## 唐PT 红包领取
 
-`tangpt_redpacket.py` 走 Kimi WebBridge 在真实浏览器里点击首页红包横幅，不直接调用 `/api/redpacket/claim`，不构造校验头；遇到「本人操作，非脚本自动点击」确认或可见的 Turnstile 挑战会退避，连续多轮需要人工时停止。
+默认用 `--http` 无头模式：从 `pt_claim/data/sites_edge.yaml` 里唐PT（url `https://www.tangpt.top`）条目的 `cookie` 字段读取登录 Cookie，直接调用站点红包接口；遇到 `antibot_required` 时申请 `fallback=1` 的 PoW 挑战，本地算完 nonce 后换取校验令牌再领取，不启动浏览器、不依赖 Kimi WebBridge。若站点要求 Turnstile 或 `require_confirm`（「本人操作，非脚本自动点击」），脚本不会代勾，按人工验证退避或停止。
 
 ```powershell
-# 单次
-python pt_claim\tangpt_redpacket.py --max 20 --min-delay 6 --max-delay 10
+# 单次（无头 HTTP）
+python pt_claim\tangpt_redpacket.py --http --max 20 --min-delay 6 --max-delay 10
 
 # 守护：巡检到 23:59，无红包时 180 秒一轮
-python pt_claim\tangpt_redpacket.py --watch --until 23:59 --idle-interval 180 --stall-cooldown 45 --batch-max 20
+python pt_claim\tangpt_redpacket.py --http --watch --until 23:59 --idle-interval 180 --stall-cooldown 45 --batch-max 20
+
+# 可选：--cookie-file 指定别的 Cookie 文件；不加 --http 则沿用 Kimi WebBridge 浏览器 UI 模式
 ```
 
-Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tangpt_redpacket_daily.ps1`：先按 PID 文件防重入，再检查 `127.0.0.1:10086` 的 Kimi WebBridge 是否连通，然后后台启动守护进程。浏览器没开或扩展没连上时直接跳过并写入调度日志。守护结束（到达截止时间、达到每日 300 上限、登录失效或连续需要人工）会推一条飞书卡片。
+Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tangpt_redpacket_daily.ps1`：先按 PID 文件防重入，默认带 `--http` 后台启动守护进程（不再检查 `127.0.0.1:10086` WebBridge 端口）；需要临时切回浏览器模式时手动执行 `tangpt_redpacket_daily.ps1 -Browser`。守护结束（到达截止时间、达到每日 300 上限、登录失效或连续需要人工）会推一条飞书卡片。
+
+无头模式的登录态来自 `sites_edge.yaml` 的 Cookie；Cookie 失效时日志会记录“站点登录状态已失效，请更新 Cookie 或重新登录后重启守护”，需用 `wb_login_check.py` 重新导出或手动更新该条目。
 
 运行文件都在 `.gitignore` 排除的目录里，不要提交：
 
 - `pt_claim/logs/tangpt_redpacket.log`：当前日志，跨天自动归档为 `tangpt_redpacket.YYYY-MM-DD.log`
 - `pt_claim/logs/tangpt_redpacket.scheduler.log`：计划任务调度日志
 - `pt_claim/logs/tangpt_redpacket.pid`：守护进程 PID
+- `pt_claim/data/tangpt_http_state.json`：无头模式的设备 ID 与校验令牌缓存
 - `pt_claim/data/tangpt_feishu_webhook.txt`：飞书机器人 Webhook，单行 URL
 
-解析和判定逻辑的测试：
+解析、判定和无头请求逻辑的测试：
 
 ```powershell
 python -m unittest pt_claim.tests.test_tangpt_redpacket -v
