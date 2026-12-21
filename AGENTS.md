@@ -2,38 +2,52 @@
 
 ## 项目定位
 
-qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名、PT 站点认领与浏览器登录态检查。
+qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名；同时包含 PT 站点登录态检查、认领和站内短讯月报。
 
 ## 怎么跑起来
 
-```bash
-pip install requests pandas openpyxl pyyaml
-# 支持 API token（>=5.2.0，推荐）或 用户名+密码，token 优先
-python qbittorrent-skip-hash-check.py --host http://192.168.10.111:9091 --token qbt_xxx --filter checking --out checking.xlsx
+```powershell
+python -m pip install -r requirements.txt
+
+# qBittorrent：支持 API token（>=5.2.0，推荐）或 用户名+密码，token 优先
+python qbtools\qbittorrent-skip-hash-check.py --host http://192.168.10.111:9091 --token qbt_xxx --filter checking --out checking.xlsx
+
+# PT 认领：先巡检或演练
+python pt_claim\pt_claim.py survey --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml
+python pt_claim\pt_claim.py claim --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml --dry-run
+
+# PT 月报与测试
+python pt_claim\monthly_report.py
+python -m unittest discover -s pt_claim\tests -v
 ```
 
 `.bat` 一键脚本含连接凭据，已在 `.gitignore` 中排除，不入库。
 
 ## 技术栈
 
-Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge。无测试框架，直接跑脚本；认领模块有 `unittest` 纯逻辑测试。
+Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge。qB 脚本没有独立测试；PT 子模块有 `unittest` 纯逻辑测试，共 31 条。
 
 ## 目录与约定
 
-| 文件 | 作用 |
+| 路径 | 作用 |
 |---|---|
-| `qb_auth.py` | 共享鉴权模块，`QBClient` 封装全部 HTTP 调用 |
-| `qbittorrent-skip-hash-check.py` | 跳过校验 / 解除强制做种（删除后重导入） |
-| `qbittorrent-tracker-tagger.py` | 按 tracker 错误信息分类打标签（7 类，只打标签不删除） |
-| `qbittorrent-tracker-url-replacer.py` | 批量替换 tracker 域名，保留 passkey |
+| `qbtools/qb_auth.py` | 共享鉴权模块，`QBClient` 封装全部 HTTP 调用 |
+| `qbtools/qbittorrent-skip-hash-check.py` | 跳过校验 / 解除强制做种（删除后重导入） |
+| `qbtools/qbittorrent-tracker-tagger.py` | 按 tracker 错误信息分类打标签（7 类，只打标签不删除） |
+| `qbtools/qbittorrent-tracker-url-replacer.py` | 批量替换 tracker 域名，保留 passkey |
+| `docs/qbtools.md` | qBittorrent 三个脚本的详细用法和参数说明 |
 | `pt_claim/wb_login_check.py` | 用 Kimi WebBridge 检查浏览器真实登录态，输出 JSON/CSV |
 | `pt_claim/summarize_login.py` | 把登录态 JSON 汇总成中文异常清单 |
 | `pt_claim/pt_claim.py` | NexusPHP/认领池巡检与批量认领，认领后核对个人配额 |
 | `pt_claim/claim_viewclaims.py` | `viewclaims.php` 型认领，记录认领前后站点总数 |
 | `pt_claim/verify_claims.py` | 拿认领报告回站点对账，不只信脚本 `+N` |
+| `pt_claim/monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
+| `pt_claim/tangpt_redpacket.py` | 唐PT 红包辅助领取（Kimi WebBridge 驱动真实浏览器 UI，支持单次和守护） |
+| `pt_claim/tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 的启动脚本 |
 | `pt_claim/claim_all.ps1` | PT 认领一键入口 |
+| `pt_claim/reports/` | 历史登录态检查、认领复核和月报成稿 |
 
-PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitignore` 排除；细节看 `pt_claim/README.md`。
+PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitignore` 排除；细节看 `pt_claim/README.md`。`qbtools/` 下放 qB 脚本，`docs/` 下放跨模块文档。
 
 ## 必守的坑（下次别再踩）
 
@@ -51,17 +65,16 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - 大量种子（4 万+）时全量 `torrents/info` 约 89MB，服务端繁忙需 10-30s；复核必须用 `torrents/info?hashes=` 按 50 个分片，勿拉全量。
 - **不要逐条轮询等待**：跳过校验采用批量流水线（先全部 add、再整批收敛复核），每轮只查未定论的 hash；逐条复核会让 N 个 0.5s 等待窗口相加。
 - 服务端大量种子同时校验时偶发连接重置与查询长尾（0.04-26.7s），查询需分片重试，并保证至少 2 轮完整查询再下结论。
+- **PT 认领结果以站点侧为准**：认领页或 `viewclaims.php` 的实际数字才算数；脚本返回 `+N` 只作线索。
 
 ## 当前状态
 
 - qBittorrent v5.3.0 / WebAPI 2.16.2，约 4.1 万种子。
-- 2026-11-01：三个脚本统一接入 `qb_auth.py` 鉴权；新增 tracker 域名批量替换脚本并完成 `t.hddolby.com` → `www.uhddolby.com` 共 408 个种子迁移。
-- 2026-11-01：修复 tagger 漏标问题——错误状态码判定改为 `>= 4`，`已删种` 增补中文模式（`种子不存在` 等），
-  `站点不可达` 增补中文连接错误，`无权限` 增补客户端封禁，`服务端异常` 增补 `Not Found`/bencode 失败。
-- 2026-11-07：修复 5.3.0 升级后跳过校验失效（`seedMode`/`stopped` 改名 + 异步删除竞态 + 202/409 判定）；
-  重加时回填分类/标签/限速/分享率等属性，并增加复核与失败留档 `skip_check_backup/`。
-  实测 8.09GB 种子 3.6s 完成且属性无损；**注意本地做种时长与上传量会被删除重加清零**。
-- 2026-11-10：跳过校验改为批量流水线（`--batch-size` 默认 50、`--limit` 小样本），
-  先全部 add 再整批收敛复核；消除逐条串行等待与重复全量 `info` 拉取。
-- 2026-12-13：合入 PT 认领子模块 `pt_claim/`：浏览器登录态检查、NexusPHP/认领池认领、
-  `viewclaims.php` 认领、站点侧复核。配置、Cookie、日志、qB key 均在 `.gitignore` 排除。
+- 2026-11-01：三个 qB 脚本统一接入 `qbtools/qb_auth.py` 鉴权；新增 tracker 域名批量替换脚本并完成 `t.hddolby.com` → `www.uhddolby.com` 共 408 个种子迁移。
+- 2026-11-01：修复 tagger 漏标问题——错误状态码判定改为 `>= 4`，`已删种` 增补中文模式（`种子不存在` 等），`站点不可达` 增补中文连接错误，`无权限` 增补客户端封禁，`服务端异常` 增补 `Not Found`/bencode 失败。
+- 2026-11-07：修复 5.3.0 升级后跳过校验失效（`seedMode`/`stopped` 改名 + 异步删除竞态 + 202/409 判定）；重加时回填分类/标签/限速/分享率等属性，并增加复核与失败留档 `skip_check_backup/`。实测 8.09GB 种子 3.6s 完成且属性无损；**注意本地做种时长与上传量会被删除重加清零**。
+- 2026-11-10：跳过校验改为批量流水线（`--batch-size` 默认 50、`--limit` 小样本），先全部 add 再整批收敛复核；消除逐条串行等待与重复全量 `info` 拉取。
+- 2026-12-13：合入 PT 认领子模块 `pt_claim/`：浏览器登录态检查、NexusPHP/认领池认领、`viewclaims.php` 认领、站点侧复核。配置、Cookie、日志、qB key 均在 `.gitignore` 排除。
+- 2026-12-13：新增 `pt_claim/monthly_report.py`，从站内短讯详情生成月度认领/奖励报告；天枢认领页 85→416（累计 +331），其余受官种下载/种子状态限制；天枢剩余候选多为“名额上限”或“还不能被认领”。
+- 2026-12-13：目录整理为 `qbtools/`（qB 脚本）、`pt_claim/`（PT 工具）、`pt_claim/reports/`（历史报告）、`docs/`（详细文档）；GitHub 仓库名改为 `qbittorrent-pt-toolkit`。
+- 2026-12-21：唐PT 红包脚本合入 `pt_claim/tangpt_redpacket.py`，启动脚本为 `pt_claim/tangpt_redpacket_daily.ps1`；日志移到 `pt_claim/logs/`，飞书 Webhook 移到 `pt_claim/data/tangpt_feishu_webhook.txt`（均不入库）。计划任务 `TangPT_RedPacket_Daily` 改为调用仓库内启动脚本；新增 9 条红包判定逻辑测试。

@@ -4,6 +4,7 @@ qbittorrent-tracker-tagger.bat
 qbittorrent-tracker-url-replacer.bat
 
 # 脚本运行产物（xlsx/json 含种子明细与 passkey，禁止入库）
+outputs/
 qb_tracker_issues.xlsx
 checking.xlsx
 forced.xlsx

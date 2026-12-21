@@ -10,13 +10,13 @@
 #
 # 用法示例（用 --token 或 --username/--password 均可）：
 # 1. 预览模式（不打标签，仅导出 Excel）：
-#    python qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --dry-run
+#    python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --dry-run
 # 2. 默认模式（打标签 + 导出 Excel）：
-#    python qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx
+#    python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx
 # 3. 重新分类前先清理本脚本此前打的标签：
-#    python qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --clear-old
+#    python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --clear-old
 # 4. 一个种子命中多类时全部打上（默认只打优先级最高的一个）：
-#    python qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --multi-tag
+#    python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --multi-tag
 
 import sys
 import os

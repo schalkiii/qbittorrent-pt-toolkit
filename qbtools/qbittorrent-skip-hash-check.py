@@ -10,13 +10,13 @@
 #
 # 用法示例（用 --token 或 --username/--password 均可）：
 # 1. 将校验状态种子改为做种状态（预览模式）：
-#    python qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter checking --out checking.xlsx
+#    python qbtools/qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter checking --out checking.xlsx
 # 2. 实际执行跳过校验（确认无误后加上--skip-check）：
-#    python qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter checking --out checking.xlsx --skip-check
+#    python qbtools/qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter checking --out checking.xlsx --skip-check
 # 3. 解除强制做种状态（预览模式）
-#    python qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter forced --out forced.xlsx
+#    python qbtools/qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter forced --out forced.xlsx
 # 4. 实际执行解除强制做种（确认无误后加上--skip-forced）：
-#    python qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter forced --out forced.xlsx --skip-forced
+#    python qbtools/qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxxxxxxx --filter forced --out forced.xlsx --skip-forced
 
 # 兼容性说明（qBittorrent 5.3.0 / WebAPI v2.16）:
 # 1. 跳过校验的参数由 skip_checking 改名为 seedMode；服务端会静默忽略不认识的参数，

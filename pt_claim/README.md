@@ -1,6 +1,6 @@
 # PT 认领与登录态检查
 
-这是 `qbittorrent-skip-hash-check` 里的 PT 子模块，做两件事：
+这是 `qbittorrent-pt-toolkit` 里的 PT 子模块，做两件事：
 
 1. 检查 MoviePilot 里各 PT 站的**浏览器真实登录态**（不是只看 Cookie）。
 2. 巡检各站有没有认领入口，并把正在做种的种子批量认领；认领后用站点侧数据复核，不只信脚本自己的 `+N`。
@@ -14,8 +14,15 @@
 | `pt_claim.py` | NexusPHP 配额型、认领池型站点巡检与批量认领 |
 | `claim_viewclaims.py` | 猫站/学校这类 `viewclaims.php` 型认领，带认领前后总数复核 |
 | `verify_claims.py` | 拿历史报告回站点对账，检查报告里的 `+N` 是否真实 |
-| `VERIFICATION.md` | 2026-12-13 批量认领结果对账记录 |
-| `LOGIN_CHECK.md` | 2026-12-13 浏览器登录态检查结果和异常站清单 |
+| `monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
+| `tangpt_redpacket.py` | 唐PT 红包辅助领取（Kimi WebBridge 驱动真实浏览器 UI 点击，支持单次和守护模式） |
+| `tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用的启动脚本 |
+| `reports/MONTHLY_REPORT_20261213.md` | 2026-06～2026-11 月度认领汇总和逐站明细 |
+| `reports/MONTHLY_REWARD_REPORT_20261213.md` | 同期魔力/工分/爆米花等奖励报告 |
+| `reports/VERIFICATION.md` | 2026-12-13 批量认领结果对账记录 |
+| `reports/CLAIM_RECHECK_20261213.md` | 月报改判 4 个站后的认领复核和站点链接 |
+| `reports/DUBHE_CLAIM_IDS_20261213.md` | 天枢累计 331 个认领种子的详情页链接清单 |
+| `reports/LOGIN_CHECK.md` | 2026-12-13 浏览器登录态检查结果和异常站清单 |
 | `wb_audit.py` | 逐站翻页面找认领入口，专治“首页看不出来”的站 |
 | `claim_all.ps1` | 一键导出 MoviePilot 站点 → 登录态检查可单独跑 → 认领 |
 | `tools/mp_sites_export.py` | 从 MoviePilot PostgreSQL 导出站点 Cookie |
@@ -125,9 +132,61 @@ python pt_claim\verify_claims.py `
   --baseline "猫站=7"
 ```
 
-实测猫站旧报告写 `+68`，站点从 7 条变 83 条，实际 `+76`；学校报告写 `+95`，站点实际 101 条。说明**必须用站点侧数据复核**。详细对账见 [`VERIFICATION.md`](VERIFICATION.md)。
+实测猫站旧报告写 `+68`，站点从 7 条变 83 条，实际 `+76`；学校报告写 `+95`，站点实际 101 条。说明**必须用站点侧数据复核**。详细对账见 [`reports/VERIFICATION.md`](reports/VERIFICATION.md)。
 
 NexusPHP 配额型认领后，`pt_claim.py` 会重新读一次个人配额，写入 `quota_before` / `quota_after` / `verified_delta`；配额没涨就说明报告不可信。
+
+## 站内短讯月报
+
+`monthly_report.py` 是独立功能，不登录站点，只读消息详情 JSON。以后重新抓一份详情，换 `--details` 就能重跑：
+
+```powershell
+python pt_claim\monthly_report.py `
+  --details pt_claim\logs\messages_details_all_20261213.json `
+  --out pt_claim\reports\MONTHLY_REPORT_20261213.md `
+  --json pt_claim\logs\messages_monthly_summary_20261213.json `
+  --rewards pt_claim\reports\MONTHLY_REWARD_REPORT_20261213.md `
+  --old-audit D:\workspace\reseedhound-rs\deploy\logs\claim_audit_mp_20261213.csv
+```
+
+它做三件事：
+
+1. 只识别“YYYY-MM 认领结算”或“种子认领结算通知”，排除公告和内测奖励。
+2. 解析认领种子数、达标数、保留/删除数，以及魔力、工分、爆米花、幸运星、法钱、蟹币、啤酒瓶等奖励。
+3. 生成月度汇总、最新月逐站明细和单独的奖励报告；不同币种不跨站混算。
+
+奖励为 0 的记录仍保留在认领月报里，单独的奖励报告只列大于 0 的金额，避免被清零行淹没。解析测试：
+
+```powershell
+python -m unittest pt_claim.tests.test_monthly_report -v
+```
+
+## 唐PT 红包领取
+
+`tangpt_redpacket.py` 走 Kimi WebBridge 在真实浏览器里点击首页红包横幅，不直接调用 `/api/redpacket/claim`，不构造校验头；遇到「本人操作，非脚本自动点击」确认或可见的 Turnstile 挑战会退避，连续多轮需要人工时停止。
+
+```powershell
+# 单次
+python pt_claim\tangpt_redpacket.py --max 20 --min-delay 6 --max-delay 10
+
+# 守护：巡检到 23:59，无红包时 180 秒一轮
+python pt_claim\tangpt_redpacket.py --watch --until 23:59 --idle-interval 180 --stall-cooldown 45 --batch-max 20
+```
+
+Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tangpt_redpacket_daily.ps1`：先按 PID 文件防重入，再检查 `127.0.0.1:10086` 的 Kimi WebBridge 是否连通，然后后台启动守护进程。浏览器没开或扩展没连上时直接跳过并写入调度日志。守护结束（到达截止时间、达到每日 300 上限、登录失效或连续需要人工）会推一条飞书卡片。
+
+运行文件都在 `.gitignore` 排除的目录里，不要提交：
+
+- `pt_claim/logs/tangpt_redpacket.log`：当前日志，跨天自动归档为 `tangpt_redpacket.YYYY-MM-DD.log`
+- `pt_claim/logs/tangpt_redpacket.scheduler.log`：计划任务调度日志
+- `pt_claim/logs/tangpt_redpacket.pid`：守护进程 PID
+- `pt_claim/data/tangpt_feishu_webhook.txt`：飞书机器人 Webhook，单行 URL
+
+解析和判定逻辑的测试：
+
+```powershell
+python -m unittest pt_claim.tests.test_tangpt_redpacket -v
+```
 
 ## 一键
 

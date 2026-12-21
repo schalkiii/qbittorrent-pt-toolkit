@@ -14,16 +14,16 @@
 #
 # 用法示例：
 # 1. 预览：只列出将被修改的种子，不做任何改动
-#    python qbittorrent-tracker-url-replacer.py --host http://127.0.0.1:8080 --token qbt_xxx \
+#    python qbtools/qbittorrent-tracker-url-replacer.py --host http://127.0.0.1:8080 --token qbt_xxx \
 #        --old-host t.hddolby.com --new-host www.uhddolby.com
 # 2. 小批量试验（默认 2 个），改完立即验证
-#    python qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
+#    python qbtools/qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
 #        --old-host t.hddolby.com --new-host www.uhddolby.com --canary
 # 3. 确认无误后批量执行（带交互确认）
-#    python qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
+#    python qbtools/qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
 #        --old-host t.hddolby.com --new-host www.uhddolby.com --apply
 # 4. 批量执行且跳过确认（仅在已验证 canary 后使用）
-#    python qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
+#    python qbtools/qbittorrent-tracker-url-replacer.py --host ... --token qbt_xxx \
 #        --old-host t.hddolby.com --new-host www.uhddolby.com --apply --yes
 
 import sys
