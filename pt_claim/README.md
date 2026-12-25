@@ -16,6 +16,7 @@
 | `verify_claims.py` | 拿历史报告回站点对账，检查报告里的 `+N` 是否真实 |
 | `monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
 | `tangpt_redpacket.py` | 唐PT 红包领取：支持无头 HTTP 模式（Cookie + 站点 PoW 降级校验，计划任务默认）和 Kimi WebBridge 浏览器模式 |
+| `cookiecloud.py` | CookieCloud 客户端：拉取并解密站点 Cookie，写回唐PT 的 `sites_edge.yaml`（纯 Python AES，无额外依赖） |
 | `tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用的启动脚本 |
 | `reports/MONTHLY_REPORT_20261213.md` | 2026-06～2026-11 月度认领汇总和逐站明细 |
 | `reports/MONTHLY_REWARD_REPORT_20261213.md` | 同期魔力/工分/爆米花等奖励报告 |
@@ -163,7 +164,9 @@ python -m unittest pt_claim.tests.test_monthly_report -v
 
 ## 唐PT 红包领取
 
-默认用 `--http` 无头模式：从 `pt_claim/data/sites_edge.yaml` 里唐PT（url `https://www.tangpt.top`）条目的 `cookie` 字段读取登录 Cookie，直接调用站点红包接口；遇到 `antibot_required` 时申请 `fallback=1` 的 PoW 挑战，本地算完 nonce 后换取校验令牌再领取，不启动浏览器、不依赖 Kimi WebBridge。若站点要求 Turnstile 或 `require_confirm`（「本人操作，非脚本自动点击」），脚本不会代勾，按人工验证退避或停止。
+默认用 `--http` 无头模式：先按 `pt_claim/config.yaml` 的 `cookiecloud:` 段从 CookieCloud 拉取并解密唐PT Cookie（`www.tangpt.top` 或 `tangpt.top` 域名匹配，算法与 reseedhound 一致：`md5("{uuid}-{password}")` 前 16 位口令，兼容 legacy 与 aes-128-cbc-fixed），写回 `pt_claim/data/sites_edge.yaml` 里唐PT 条目的 `cookie` 字段，再直接调用站点红包接口；遇到 `antibot_required` 时申请 `fallback=1` 的 PoW 挑战，本地算完 nonce 后换取校验令牌再领取，不启动浏览器、不依赖 Kimi WebBridge。若站点要求 Turnstile 或 `require_confirm`（「本人操作，非脚本自动点击」），脚本不会代勾，按人工验证退避或停止。
+
+CookieCloud 同步失败时只告警，继续使用 `sites_edge.yaml` 现有 Cookie；守护过程中 Cookie 临近过期（600 秒内）或站点返回登录失效时会自动重新拉取 CookieCloud，更新后 10 秒重试，连续 3 次仍失败才停止并推飞书卡片。设置 `--no-cookiecloud` 可关闭自动拉取，只用 `--cookie-file`。
 
 ```powershell
 # 单次（无头 HTTP）
@@ -172,12 +175,22 @@ python pt_claim\tangpt_redpacket.py --http --max 20 --min-delay 6 --max-delay 10
 # 守护：巡检到 23:59，无红包时 180 秒一轮
 python pt_claim\tangpt_redpacket.py --http --watch --until 23:59 --idle-interval 180 --stall-cooldown 45 --batch-max 20
 
-# 可选：--cookie-file 指定别的 Cookie 文件；不加 --http 则沿用 Kimi WebBridge 浏览器 UI 模式
+# 可选：--cookie-file 指定别的 Cookie 文件；--cookiecloud-config 指定配置；--no-cookiecloud 禁用自动同步；不加 --http 则沿用 Kimi WebBridge 浏览器 UI 模式
+```
+
+`pt_claim/config.yaml` 里的 CookieCloud 配置（该文件已忽略，不提交，凭据从 reseedhound 配置复制）：
+
+```yaml
+cookiecloud:
+  enable: true
+  url: http://127.0.0.1:8082/cookie
+  uuid: <你的 uuid>
+  password: <你的 password>
 ```
 
 Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tangpt_redpacket_daily.ps1`：先按 PID 文件防重入，默认带 `--http` 后台启动守护进程（不再检查 `127.0.0.1:10086` WebBridge 端口）；需要临时切回浏览器模式时手动执行 `tangpt_redpacket_daily.ps1 -Browser`。守护结束（到达截止时间、达到每日 300 上限、登录失效或连续需要人工）会推一条飞书卡片。
 
-无头模式的登录态来自 `sites_edge.yaml` 的 Cookie；Cookie 失效时日志会记录“站点登录状态已失效，请更新 Cookie 或重新登录后重启守护”，需用 `wb_login_check.py` 重新导出或手动更新该条目。
+无头模式若 CookieCloud 也不可用，登录态只剩 `sites_edge.yaml` 的 Cookie；失效时日志会记录“站点登录状态已失效”，需手动更新该条目后重启守护。
 
 运行文件都在 `.gitignore` 排除的目录里，不要提交：
 
@@ -187,10 +200,10 @@ Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tang
 - `pt_claim/data/tangpt_http_state.json`：无头模式的设备 ID 与校验令牌缓存
 - `pt_claim/data/tangpt_feishu_webhook.txt`：飞书机器人 Webhook，单行 URL
 
-解析、判定和无头请求逻辑的测试：
+解析、判定、CookieCloud 解密和无头请求逻辑的测试：
 
 ```powershell
-python -m unittest pt_claim.tests.test_tangpt_redpacket -v
+python -m unittest pt_claim.tests.test_tangpt_redpacket pt_claim.tests.test_cookiecloud -v
 ```
 
 ## 一键

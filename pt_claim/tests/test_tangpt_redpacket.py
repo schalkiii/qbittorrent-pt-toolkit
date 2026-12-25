@@ -199,6 +199,49 @@ class TangptRedpacketTests(unittest.TestCase):
             result = tp.run_batch_http(FakeClient(), 5, 2, 3)
         self.assertEqual(result, (0, 0, "stale_banner"))
 
+    def test_refresh_cookie_from_cookiecloud_success(self):
+        head = __import__("base64").urlsafe_b64encode(b'{"expires":1798132577}').decode().rstrip("=")
+        new_cookie = f"c_secure_pass={head}.sig"
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(tp, "sync_tangpt_cookie", return_value=(new_cookie, "www.tangpt.top", 1)), patch.object(
+                tp, "log"
+            ) as log_mock:
+                result = tp.refresh_cookie_from_cookiecloud(Path(tmp) / "sites.yaml", Path(tmp) / "config.yaml")
+        self.assertEqual(result, new_cookie)
+        logged = " ".join(str(c.args[0]) for c in log_mock.call_args_list)
+        self.assertIn("CookieCloud 同步成功", logged)
+        self.assertNotIn(head, logged)
+
+    def test_refresh_cookie_from_cookiecloud_failure_keeps_existing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(tp, "sync_tangpt_cookie", side_effect=RuntimeError("boom")), patch.object(
+                tp, "log"
+            ) as log_mock:
+                result = tp.refresh_cookie_from_cookiecloud(Path(tmp) / "sites.yaml", Path(tmp) / "config.yaml")
+        self.assertEqual(result, "")
+        logged = " ".join(str(c.args[0]) for c in log_mock.call_args_list)
+        self.assertIn("CookieCloud 同步失败", logged)
+
+    def test_refresh_cookie_from_cookiecloud_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(tp, "sync_tangpt_cookie", return_value=None), patch.object(tp, "log") as log_mock:
+                result = tp.refresh_cookie_from_cookiecloud(
+                    Path(tmp) / "sites.yaml", Path(tmp) / "config.yaml", log_disabled=True
+                )
+        self.assertEqual(result, "")
+        self.assertIn("CookieCloud 未配置或未启用", " ".join(str(c.args[0]) for c in log_mock.call_args_list))
+
+    def test_tangpt_http_update_cookie(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = tp.TangptHTTP(
+                cookie_file=Path(tmp) / "sites.yaml",
+                state_path=Path(tmp) / "state.json",
+                cookie_str="c_secure_pass=first",
+            )
+            client.update_cookie("c_secure_pass=second")
+            self.assertEqual(client.cookie_str, "c_secure_pass=second")
+            self.assertEqual(client.session.headers["Cookie"], "c_secure_pass=second")
+
 
 if __name__ == "__main__":
     unittest.main()

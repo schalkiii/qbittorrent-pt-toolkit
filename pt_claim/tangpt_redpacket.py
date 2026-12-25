@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 唐PT (www.tangpt.top) 红包辅助领取脚本 —— 默认基于 kimi webbridge 的真实浏览器 UI 点击，
-另提供 --http 无头模式：直接从 sites_edge.yaml 读取 Cookie 调站点接口，用站点自带的 PoW
-降级校验（challenge fallback=1）换校验令牌，不启动浏览器、不依赖 Kimi WebBridge。
+另提供 --http 无头模式：从 CookieCloud 自动同步 Cookie（失败时回退 sites_edge.yaml 现有值），
+调站点接口并用站点自带的 PoW 降级校验（challenge fallback=1）换校验令牌，不启动浏览器、不依赖 Kimi WebBridge。
 
 设计边界（重要）：
   1. 默认（浏览器）模式不直接调用 /api/redpacket/claim，不构造 X-RedPacket-Token / X-RedPacket-Device，
@@ -67,6 +67,11 @@ from pathlib import Path
 
 import requests
 
+try:
+    from cookiecloud import cookie_expires_at, sync_tangpt_cookie
+except ImportError:  # pragma: no cover - 兼容包内导入
+    from .cookiecloud import cookie_expires_at, sync_tangpt_cookie
+
 DAEMON_URL = "http://127.0.0.1:10086/command"
 SESSION_NAME = "tangpt-redpacket"
 LANDING_PAGE = "https://www.tangpt.top/index.php"
@@ -78,6 +83,7 @@ LOG_PATH = LOG_DIR / "tangpt_redpacket.log"
 PID_PATH = LOG_DIR / "tangpt_redpacket.pid"
 FEISHU_WEBHOOK_PATH = BASE_DIR / "data" / "tangpt_feishu_webhook.txt"
 COOKIE_FILE = BASE_DIR / "data" / "sites_edge.yaml"
+COOKIECLOUD_CONFIG_PATH = BASE_DIR / "config.yaml"
 HTTP_STATE_PATH = BASE_DIR / "data" / "tangpt_http_state.json"
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -408,6 +414,29 @@ def load_cookie_from_sites_yaml(path: Path) -> str:
     return match.group(1).strip().strip("'\"")
 
 
+def format_cookie_expiry(cookie_str: str) -> str:
+    expires = cookie_expires_at(cookie_str)
+    if not expires:
+        return "未知"
+    return datetime.fromtimestamp(expires).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def refresh_cookie_from_cookiecloud(cookie_file: Path, config_path: Path, log_disabled: bool = False) -> str:
+    """从 CookieCloud 拉取唐PT Cookie 并写回 cookie_file；成功返回新 Cookie，否则返回空字符串。"""
+    try:
+        result = sync_tangpt_cookie(Path(cookie_file), Path(config_path))
+    except Exception as exc:
+        log(f"CookieCloud 同步失败（继续使用现有 Cookie）：{type(exc).__name__}: {str(exc)[:160]}")
+        return ""
+    if result is None:
+        if log_disabled:
+            log("CookieCloud 未配置或未启用，继续使用 sites_edge.yaml 现有 Cookie。")
+        return ""
+    cookie_str, domain, count = result
+    log(f"CookieCloud 同步成功：躺平 <- {domain}（{count} 条 Cookie，有效期至 {format_cookie_expiry(cookie_str)}）")
+    return cookie_str
+
+
 def has_leading_zero_bits(hex_digest: str, bits: int) -> bool:
     bits = max(int(bits or 0), 0)
     if bits == 0:
@@ -457,12 +486,19 @@ def classify_site_message(message: str) -> str:
 
 
 class TangptHTTP:
-    """无头 HTTP 客户端：Cookie 来自 sites_edge.yaml，PoW 降级校验换取领取令牌。"""
+    """无头 HTTP 客户端：Cookie 来自 sites_edge.yaml（可由 CookieCloud 自动更新），PoW 降级校验换取领取令牌。"""
 
-    def __init__(self, cookie_file: Path = COOKIE_FILE, state_path: Path = HTTP_STATE_PATH):
-        ck_val = load_cookie_from_sites_yaml(Path(cookie_file))
+    def __init__(
+        self,
+        cookie_file: Path = COOKIE_FILE,
+        state_path: Path = HTTP_STATE_PATH,
+        cookie_str: str | None = None,
+    ):
+        ck_val = str(cookie_str or "").strip() or load_cookie_from_sites_yaml(Path(cookie_file))
         if not ck_val:
             raise RuntimeError(f"未在 {cookie_file} 中找到唐PT Cookie")
+        self.cookie_file = Path(cookie_file)
+        self.cookie_str = ck_val
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -479,6 +515,12 @@ class TangptHTTP:
         if not self.state.get("device_id"):
             self.state["device_id"] = str(uuid.uuid4())
             self._save_state()
+
+    def update_cookie(self, cookie_str: str) -> None:
+        if not cookie_str:
+            raise ValueError("Cookie 不能为空")
+        self.cookie_str = cookie_str
+        self.session.headers["Cookie"] = cookie_str
 
     def _load_state(self) -> dict:
         try:
@@ -983,8 +1025,10 @@ def watch(args, deadline: datetime, http_client: TangptHTTP | None = None) -> in
     )
     started = datetime.now()
     total_claimed, total_bonus, rounds, consecutive_human = 0, 0, 0, 0
-    consecutive_unready, empty_rounds = 0, 0
+    consecutive_unready, empty_rounds, login_refresh_count = 0, 0, 0
     stop_reason = "deadline"
+    if http_client is not None and cookie_expires_at(http_client.cookie_str):
+        log(f"当前唐PT Cookie 有效期至 {format_cookie_expiry(http_client.cookie_str)}")
     daily_claimed, daily_bonus = load_daily_progress()
     warned = daily_claimed >= args.daily_warn
     log(
@@ -996,6 +1040,18 @@ def watch(args, deadline: datetime, http_client: TangptHTTP | None = None) -> in
         while datetime.now() < deadline:
             rounds += 1
             quiet_empty = empty_rounds % 10 != 0
+            if http_client is not None and not getattr(args, "no_cookiecloud", False):
+                expires = cookie_expires_at(http_client.cookie_str)
+                if expires and expires <= time.time() + 600:
+                    log(
+                        f"唐PT Cookie 有效期至 {format_cookie_expiry(http_client.cookie_str)}，"
+                        "即将过期，尝试从 CookieCloud 自动更新。"
+                    )
+                    fresh_ck = refresh_cookie_from_cookiecloud(
+                        Path(args.cookie_file), Path(args.cookiecloud_config)
+                    )
+                    if fresh_ck:
+                        http_client.update_cookie(fresh_ck)
             try:
                 if http_client is not None:
                     claimed, bonus, reason = run_batch_http(
@@ -1015,6 +1071,7 @@ def watch(args, deadline: datetime, http_client: TangptHTTP | None = None) -> in
                 daily_claimed += claimed
                 daily_bonus += bonus
                 consecutive_unready = 0
+                login_refresh_count = 0
 
                 if reason == "empty":
                     empty_rounds += 1
@@ -1061,29 +1118,46 @@ def watch(args, deadline: datetime, http_client: TangptHTTP | None = None) -> in
             except Exception as exc:
                 msg = str(exc)
                 if "登录会话已失效" in msg:
-                    log("守护停止：站点登录状态已失效，请更新 Cookie 或重新登录后重启守护。")
-                    stop_reason = "login_expired"
-                    break
-                load_fault = any(
-                    key in msg
-                    for key in ("组件未就绪", "page load timeout", "TimeoutError", "HTTP Error 502", "网络请求失败", "接口异常")
-                )
-                if load_fault:
-                    consecutive_unready += 1
-                    wait = min(60 * (2 ** min(consecutive_unready - 1, 2)), 180)
-                    log(f"页面加载故障（第 {consecutive_unready} 次，{wait}s 后重试）：{msg[:120]}")
-                    if consecutive_unready == 2 and http_client is None:
-                        log("连续 2 次加载故障，重建浏览器会话以清除卡死标签页。")
-                        try:
-                            wb("close_session", {})
-                        except Exception:
-                            pass
-                    if consecutive_unready >= 8:
-                        log("加载故障持续，可能为站点或代理侧抖动，继续低频重试。")
+                    refreshed = ""
+                    if (
+                        http_client is not None
+                        and not getattr(args, "no_cookiecloud", False)
+                        and login_refresh_count < 3
+                    ):
+                        log("站点登录状态已失效，尝试从 CookieCloud 自动更新 Cookie。")
+                        refreshed = refresh_cookie_from_cookiecloud(
+                            Path(args.cookie_file), Path(args.cookiecloud_config)
+                        )
+                    if refreshed:
+                        http_client.update_cookie(refreshed)
+                        login_refresh_count += 1
+                        wait = 10
+                        log("Cookie 已从 CookieCloud 更新，10 秒后重试。")
+                    else:
+                        log("守护停止：站点登录状态已失效，请更新 Cookie 或重新登录后重启守护。")
+                        stop_reason = "login_expired"
+                        break
                 else:
-                    consecutive_unready = 0
-                    log(f"巡检异常：{type(exc).__name__}: {exc}（60 秒后重试）")
-                    wait = 60
+                    load_fault = any(
+                        key in msg
+                        for key in ("组件未就绪", "page load timeout", "TimeoutError", "HTTP Error 502", "网络请求失败", "接口异常")
+                    )
+                    if load_fault:
+                        consecutive_unready += 1
+                        wait = min(60 * (2 ** min(consecutive_unready - 1, 2)), 180)
+                        log(f"页面加载故障（第 {consecutive_unready} 次，{wait}s 后重试）：{msg[:120]}")
+                        if consecutive_unready == 2 and http_client is None:
+                            log("连续 2 次加载故障，重建浏览器会话以清除卡死标签页。")
+                            try:
+                                wb("close_session", {})
+                            except Exception:
+                                pass
+                        if consecutive_unready >= 8:
+                            log("加载故障持续，可能为站点或代理侧抖动，继续低频重试。")
+                    else:
+                        consecutive_unready = 0
+                        log(f"巡检异常：{type(exc).__name__}: {exc}（60 秒后重试）")
+                        wait = 60
 
             remaining_seconds = (deadline - datetime.now()).total_seconds()
             if remaining_seconds <= 0:
@@ -1124,6 +1198,16 @@ def main() -> int:
         default=str(COOKIE_FILE),
         help="无头模式读取的 Cookie 文件（默认 pt_claim/data/sites_edge.yaml）",
     )
+    parser.add_argument(
+        "--cookiecloud-config",
+        default=str(COOKIECLOUD_CONFIG_PATH),
+        help="CookieCloud 配置路径（默认 pt_claim/config.yaml 的 cookiecloud 段）",
+    )
+    parser.add_argument(
+        "--no-cookiecloud",
+        action="store_true",
+        help="无头模式禁用 CookieCloud 自动同步，只用 --cookie-file 现有 Cookie",
+    )
     args = parser.parse_args()
 
     if args.min_delay < 2 or args.max_delay < args.min_delay:
@@ -1132,8 +1216,11 @@ def main() -> int:
 
     http_client = None
     if args.http:
+        cookie_file = Path(args.cookie_file)
+        if not args.no_cookiecloud:
+            refresh_cookie_from_cookiecloud(cookie_file, Path(args.cookiecloud_config), log_disabled=True)
         try:
-            http_client = TangptHTTP(Path(args.cookie_file))
+            http_client = TangptHTTP(cookie_file)
         except Exception as exc:
             log(f"无头模式初始化失败：{exc}")
             return 1
@@ -1152,7 +1239,19 @@ def main() -> int:
     started = datetime.now()
     if http_client is not None:
         try:
-            claimed, total, reason = run_batch_http(http_client, args.max, args.min_delay, args.max_delay)
+            try:
+                claimed, total, reason = run_batch_http(http_client, args.max, args.min_delay, args.max_delay)
+            except LoginExpiredError:
+                if args.no_cookiecloud:
+                    raise
+                log("站点登录状态已失效，尝试从 CookieCloud 自动更新 Cookie。")
+                fresh_ck = refresh_cookie_from_cookiecloud(
+                    Path(args.cookie_file), Path(args.cookiecloud_config)
+                )
+                if not fresh_ck:
+                    raise
+                http_client.update_cookie(fresh_ck)
+                claimed, total, reason = run_batch_http(http_client, args.max, args.min_delay, args.max_delay)
         except Exception as exc:
             log(f"结束：{type(exc).__name__}: {exc}")
             return 1

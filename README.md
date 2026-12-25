@@ -15,6 +15,7 @@ qBittorrent Web API 运维脚本与 PT 站点工具集：跳过种子校验、tr
 │   ├── pt_claim.py
 │   ├── wb_login_check.py
 │   ├── monthly_report.py
+│   ├── cookiecloud.py
 │   ├── tangpt_redpacket.py
 │   ├── tangpt_redpacket_daily.ps1
 │   ├── tests/
