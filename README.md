@@ -48,6 +48,9 @@ python pt_claim\pt_claim.py claim --sites pt_claim\sites_mp.yaml --config pt_cla
 # PT 月报：只读消息详情，不登录站点
 python pt_claim\monthly_report.py
 
+# PT 站免检测：只读首页，输出 reports/SITE_FREE_CHECK.md
+python pt_claim\site_free_check.py
+
 # 测试
 python -m unittest discover -s pt_claim\tests -v
 ```
@@ -55,7 +58,7 @@ python -m unittest discover -s pt_claim\tests -v
 ## 模块说明
 
 - qBittorrent 脚本的鉴权、跳过校验、Tracker Tagger 和 Tracker URL Replacer 用法，见 [`docs/qbtools.md`](docs/qbtools.md)。
-- PT 登录态检查、认领、站点侧复核、月报和唐PT 红包，见 [`pt_claim/README.md`](pt_claim/README.md)。
+- PT 登录态检查、认领、站点侧复核、月报、站免检测和唐PT 红包，见 [`pt_claim/README.md`](pt_claim/README.md)。
 - 2026-12-13 的认领复核和月报成稿在 [`pt_claim/reports/`](pt_claim/reports/)。
 
 ## 约定

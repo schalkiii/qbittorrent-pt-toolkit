@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名；同时包含 PT 站点登录态检查、认领和站内短讯月报。
+qBittorrent WebAPI 批量运维脚本集：跳过种子校验、按 tracker 错误分类打标签、批量替换 tracker 域名；同时包含 PT 站点登录态检查、认领、全站站免检测和站内短讯月报。
 
 ## 怎么跑起来
 
@@ -16,8 +16,9 @@ python qbtools\qbittorrent-skip-hash-check.py --host http://192.168.10.111:9091 
 python pt_claim\pt_claim.py survey --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml
 python pt_claim\pt_claim.py claim --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml --dry-run
 
-# PT 月报与测试
+# PT 月报、站免检测与测试
 python pt_claim\monthly_report.py
+python pt_claim\site_free_check.py
 python -m unittest discover -s pt_claim\tests -v
 ```
 
@@ -25,7 +26,7 @@ python -m unittest discover -s pt_claim\tests -v
 
 ## 技术栈
 
-Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge，唐PT 红包计划任务默认走无头 HTTP（从 CookieCloud 自动同步 Cookie + 站点 PoW 降级校验）。qB 脚本没有独立测试；PT 子模块有 `unittest` 纯逻辑测试，共 55 条。
+Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览器操作走 Kimi WebBridge，唐PT 红包计划任务默认走无头 HTTP（从 CookieCloud 自动同步 Cookie + 站点 PoW 降级校验）。qB 脚本没有独立测试；PT 子模块有 `unittest` 纯逻辑测试，共 70 条。
 
 ## 目录与约定
 
@@ -44,6 +45,7 @@ Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览�
 | `pt_claim/monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
 | `pt_claim/tangpt_redpacket.py` | 唐PT 红包领取：`--http` 无头模式（CookieCloud/ Cookie + 站点 PoW 降级校验）或 Kimi WebBridge 浏览器 UI，支持单次和守护 |
 | `pt_claim/cookiecloud.py` | CookieCloud 客户端：拉取并解密 Cookie，写回 `sites_edge.yaml`（纯 Python AES） |
+| `pt_claim/site_free_check.py` | 全 PT 站站免检测：限时全站免、捐赠/众筹进度、站免池进度（只读首页与池页面） |
 | `pt_claim/tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 的启动脚本 |
 | `pt_claim/claim_all.ps1` | PT 认领一键入口 |
 | `pt_claim/reports/` | 历史登录态检查、认领复核和月报成稿 |
@@ -67,6 +69,8 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - **不要逐条轮询等待**：跳过校验采用批量流水线（先全部 add、再整批收敛复核），每轮只查未定论的 hash；逐条复核会让 N 个 0.5s 等待窗口相加。
 - 服务端大量种子同时校验时偶发连接重置与查询长尾（0.04-26.7s），查询需分片重试，并保证至少 2 轮完整查询再下结论。
 - **PT 认领结果以站点侧为准**：认领页或 `viewclaims.php` 的实际数字才算数；脚本返回 `+N` 只作线索。
+- **PT 站免解析别只看字面「生效中」**：部分站点横幅长期静态写「生效中」但日期已过（如浦园PT），必须以时间区间或 JS `promoTime` 为准；无日期横幅只在没有任何时间线索时兜底。
+- **PT 登录态判定要「已登录标志」优先**：`注销`/`欢迎回来` 也算已登录，只凭首屏出现「登录/密码」会把海豹等站误判为 Cookie 失效。
 
 ## 当前状态
 
@@ -81,3 +85,4 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - 2026-12-21：唐PT 红包脚本合入 `pt_claim/tangpt_redpacket.py`，启动脚本为 `pt_claim/tangpt_redpacket_daily.ps1`；日志移到 `pt_claim/logs/`，飞书 Webhook 移到 `pt_claim/data/tangpt_feishu_webhook.txt`（均不入库）。计划任务 `TangPT_RedPacket_Daily` 改为调用仓库内启动脚本；新增 9 条红包判定逻辑测试。
 - 2026-12-21：唐PT 红包新增 `--http` 无头模式（从 `pt_claim/data/sites_edge.yaml` 读 Cookie，PoW 降级校验换令牌），计划任务启动脚本默认改为 `--http`，不再检查 WebBridge 端口；`-Browser` 可切回浏览器模式。实测一次领取 20 个红包、+226,473 魔力；红包脚本测试增至 18 条，全套 40 条通过。
 - 2026-12-25：唐PT 无头模式新增 CookieCloud 自动同步（`pt_claim/cookiecloud.py`，参考 reseedhound 算法，纯 Python AES 解密 legacy/fixed-iv，配置在忽略的 `pt_claim/config.yaml` `cookiecloud:` 段）；启动时拉取并写回 `sites_edge.yaml`，Cookie 600 秒内过期或站点返回登录失效时自动重新拉取，连续 3 次失败才停。实测同步后 Cookie 有效期至 2027-12-13，`latest` 接口正常；全套测试 55 条。
+- 2026-12-27：新增 `pt_claim/site_free_check.py` 全 PT 站站免检测，覆盖限时全站免/2X Free、捐赠众筹进度、站免池进度（兼容 `sitefreepool.php`/`freeleech_pool.php`/`magic_pool.php` 与 JS `promoTime` 倒计时），只读首页与池页面；122 站实测生效中 7、即将生效 2、捐赠进度 1、站免池 7、登录失效 2、访问异常 11，全套测试 70 条。

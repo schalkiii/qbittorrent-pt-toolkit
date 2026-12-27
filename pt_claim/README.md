@@ -1,9 +1,10 @@
 # PT 认领与登录态检查
 
-这是 `qbittorrent-pt-toolkit` 里的 PT 子模块，做两件事：
+这是 `qbittorrent-pt-toolkit` 里的 PT 子模块，做三件事：
 
 1. 检查 MoviePilot 里各 PT 站的**浏览器真实登录态**（不是只看 Cookie）。
 2. 巡检各站有没有认领入口，并把正在做种的种子批量认领；认领后用站点侧数据复核，不只信脚本自己的 `+N`。
+3. 检测全部 PT 站的**站免情况**（限时全站免、捐赠/众筹进度、站免池进度），只读首页与池页面，不做任何写操作。
 
 ## 文件
 
@@ -17,6 +18,9 @@
 | `monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
 | `tangpt_redpacket.py` | 唐PT 红包领取：支持无头 HTTP 模式（Cookie + 站点 PoW 降级校验，计划任务默认）和 Kimi WebBridge 浏览器模式 |
 | `cookiecloud.py` | CookieCloud 客户端：拉取并解密站点 Cookie，写回唐PT 的 `sites_edge.yaml`（纯 Python AES，无额外依赖） |
+| `site_free_check.py` | 检测全部 PT 站的站免情况：限时全站 FREE/2X Free、站免捐赠/众筹进度、站免池进度与登录态异常 |
+| `site_free_check.bat` | 一键运行站免检测的批处理入口（无凭据，支持透传参数） |
+| `tests/test_site_free_check.py` | 站免日期区间、进度、倒计时、站免池和登录态判定的单元测试 |
 | `tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用的启动脚本 |
 | `reports/MONTHLY_REPORT_20261213.md` | 2026-06～2026-11 月度认领汇总和逐站明细 |
 | `reports/MONTHLY_REWARD_REPORT_20261213.md` | 同期魔力/工分/爆米花等奖励报告 |
@@ -205,6 +209,34 @@ Windows 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用 `pt_claim/tang
 ```powershell
 python -m unittest pt_claim.tests.test_tangpt_redpacket pt_claim.tests.test_cookiecloud -v
 ```
+
+## 检测全部 PT 站站免情况
+
+默认读取 `pt_claim/data/sites_edge.yaml`（CookieCloud 每日同步，Cookie 更新鲜），不存在时回落 `pt_claim/sites_mp.yaml`；并发只读各站首页，必要时补抓一次站免池页面，不会捐赠、领奖或改动种子。
+
+```powershell
+# 全站检测（一键或命令行均可）
+pt_claim\site_free_check.bat
+python pt_claim\site_free_check.py --workers 10 --timeout 15
+
+# 只查指定站点
+python pt_claim\site_free_check.py --only "13City,猫站,学校,PTzone,太乙"
+
+# 指定未来站免的预告窗口天数（默认 60 天）
+python pt_claim\site_free_check.py --days-ahead 90
+```
+
+输出：
+
+- `pt_claim/reports/SITE_FREE_CHECK.md`：按「生效中 / 即将开启 / 捐赠进度 / 站免池 / 无站免 / 登录失效 / 访问异常」分组的中文报告。
+- `pt_claim/logs/site_free_check.json`：逐站结构化明细（含时间区间、证据片段、进度百分比、池进度）；`pt_claim/logs/` 已忽略，不入库。
+
+识别规则覆盖四类真实写法：
+
+1. 日期区间与站免语义绑定，如 `2026.12.20~~2026.12.31 全站种子FREE`、`即将生效的全站 [2X Free] 时间：...`、`站免至4月16日0时`。
+2. 首页明确写「全站 Free 生效中」但无日期的横幅，以及 JS 倒计时 `promoTime`（如 OldToons）；静态写「生效中」但日期已过的历史公告不会误判为生效。
+3. 站免捐赠 / 众筹进度百分比（如 13City `站免捐赠: [捐赠进度：77.17%]`）。
+4. 站免池入口及进度（如猫站、熊猫高清、躺平、织梦、PlayLet、HDVIDEO），自动兼容 `sitefreepool.php`、`freeleech_pool.php`、`magic_pool.php` 等自定义路径。
 
 ## 一键
 
