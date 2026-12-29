@@ -69,15 +69,24 @@ class FeishuNotifyTests(unittest.TestCase):
             _result("预告站", "upcoming", upcoming_start="2026-12-30 00:00", upcoming_end="2027-01-01 00:00"),
         ]
         card = fn.build_site_free_card(results, "2026-12-29 12:00:00", "sites_edge.yaml", now=now)
+        self.assertEqual(card["schema"], "2.0")
+        self.assertIn("body", card)
+        self.assertNotIn("elements", card.get("root_not_used", {}))
+        els = card["body"]["elements"]
+        self.assertFalse(any(e["tag"] == "note" for e in els))  # 2.0 不支持 note
         self.assertEqual(card["header"]["template"], "green")
         self.assertIn("生效中 3 站", card["header"]["title"]["content"])
         self.assertTrue(card["config"]["wide_screen_mode"])
-        md_blocks = [e["content"] for e in card["elements"] if e["tag"] == "markdown"]
-        active_md = next(m for m in md_blocks if "当前站免生效中" in m)
+        tables = [e["content"] for e in els if e["tag"] == "markdown" and "\n| " in e["content"]]
+        self.assertLessEqual(len(tables), 5)
+        active_md = next(t for t in tables if "免费截止" in t)
         self.assertLess(active_md.index("早结束"), active_md.index("晚结束"))
         self.assertLess(active_md.index("晚结束"), active_md.index("无日期"))
         self.assertIn("3时0分", active_md)
         self.assertIn("https://早结束.example.com/", active_md)
+        # 表格元素内必须全部是表格行（不混入标题/引用，避免整块不渲染）
+        for t in tables:
+            self.assertTrue(all(line.startswith("|") for line in t.splitlines()), t)
 
     def test_card_truncation_and_progress_bar(self):
         now = datetime(2026, 12, 29, 12, 0, 0)
@@ -90,8 +99,8 @@ class FeishuNotifyTests(unittest.TestCase):
         card = fn.build_site_free_card(results, "2026-12-29 12:00:00", "test", partial_note="仅指定站点", now=now)
         self.assertIn("仅指定站点", card["header"]["title"]["content"])
         text_all = json.dumps(card, ensure_ascii=False)
-        self.assertIn("其余 **5** 站详见本地报告", text_all)
-        self.assertIn("█" * 8, text_all)
+        self.assertIn("其余 5 个站免站点详见本地报告", text_all)
+        self.assertIn("🟩" * 8, text_all)
         self.assertIn("HTTP 521", text_all)
         self.assertNotIn("站00|测", text_all)  # 竖线已转义，避免破坏 Markdown 表格
 

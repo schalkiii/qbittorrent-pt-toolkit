@@ -46,7 +46,8 @@ Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览�
 | `pt_claim/tangpt_redpacket.py` | 唐PT 红包领取：`--http` 无头模式（CookieCloud/ Cookie + 站点 PoW 降级校验）或 Kimi WebBridge 浏览器 UI，支持单次和守护 |
 | `pt_claim/cookiecloud.py` | CookieCloud 客户端：拉取并解密 Cookie，写回 `sites_edge.yaml`（纯 Python AES） |
 | `pt_claim/site_free_check.py` | 全 PT 站站免检测：限时全站免、捐赠/众筹进度、站免池进度（只读首页与池页面），默认推送飞书卡片（`--no-push` 关闭） |
-| `pt_claim/feishu_notify.py` | 飞书卡片构建与发送：HMAC 签名、curl（Windows `--ssl-no-revoke`）+ requests 兜底、卡片失败回退文本、Webhook 脱敏且不影响退出码 |
+| `pt_claim/feishu_notify.py` | 飞书 Card JSON 2.0 卡片构建与发送（原生 Markdown 表格、`🟩⬜` 进度条）：HMAC 签名、curl（Windows `--ssl-no-revoke`）+ requests 兜底、卡片失败回退文本、Webhook 脱敏且不影响退出码 |
+| `qbtools/qbittorrent-migrate-restore.py` | 4.6.7 已完成种子迁回 5.3.0（默认全站，仅留 `--exclude-tracker` 如 star-space）+ 严格布局核验后 skip-hash 恢复同种跨站辅种；默认 dry-run，`--execute` 执行 |
 | `pt_claim/tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 的启动脚本 |
 | `pt_claim/claim_all.ps1` | PT 认领一键入口 |
 | `pt_claim/reports/` | 历史登录态检查、认领复核和月报成稿 |
@@ -87,4 +88,5 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - 2026-12-21：唐PT 红包新增 `--http` 无头模式（从 `pt_claim/data/sites_edge.yaml` 读 Cookie，PoW 降级校验换令牌），计划任务启动脚本默认改为 `--http`，不再检查 WebBridge 端口；`-Browser` 可切回浏览器模式。实测一次领取 20 个红包、+226,473 魔力；红包脚本测试增至 18 条，全套 40 条通过。
 - 2026-12-25：唐PT 无头模式新增 CookieCloud 自动同步（`pt_claim/cookiecloud.py`，参考 reseedhound 算法，纯 Python AES 解密 legacy/fixed-iv，配置在忽略的 `pt_claim/config.yaml` `cookiecloud:` 段）；启动时拉取并写回 `sites_edge.yaml`，Cookie 600 秒内过期或站点返回登录失效时自动重新拉取，连续 3 次失败才停。实测同步后 Cookie 有效期至 2027-12-13，`latest` 接口正常；全套测试 55 条。
 - 2026-12-27：新增 `pt_claim/site_free_check.py` 全 PT 站站免检测，覆盖限时全站免/2X Free、捐赠众筹进度、站免池进度（兼容 `sitefreepool.php`/`freeleech_pool.php`/`magic_pool.php` 与 JS `promoTime` 倒计时），只读首页与池页面；122 站实测生效中 7、即将生效 2、捐赠进度 1、站免池 7、登录失效 2、访问异常 11，全套测试 70 条。
-- 2026-12-29：站免检测接入飞书交互卡片推送（新增 `pt_claim/feishu_notify.py`，默认复用 `data/tangpt_feishu_webhook.txt`，支持 `config.yaml` `feishu.webhook`/`secret`、环境变量与 CLI 覆盖、`--no-push`），卡片含分栏指标、按截止排序的生效表格、进度条与异常提醒；curl 主通道 + requests 兜底，卡片失败回退文本，推送失败不影响退出码且日志脱敏 Webhook。全套测试 78 条，122 站实推成功。
+- 2026-12-29：站免检测接入飞书交互卡片推送（新增 `pt_claim/feishu_notify.py`，默认复用 `data/tangpt_feishu_webhook.txt`，支持 `config.yaml` `feishu.webhook`/`secret`、环境变量与 CLI 覆盖、`--no-push`），curl 主通道 + requests 兜底，卡片失败回退文本，推送失败不影响退出码且日志脱敏 Webhook。同日按反馈升级为 Card JSON 2.0 原生表格（1.0 `lark_md` 不支持表格会显示 md 原文；2.0 元素须在 `body.elements` 下、`note` 组件会报 400 改用 `text_size: "notation"` markdown），进度条改用独立列 `🟩⬜` emoji 方块，已实推验证。
+- 2026-12-29：新增 `qbtools/qbittorrent-migrate-restore.py`（4.6.7 → 5.3.0 已完成种子迁移 + 同种跨站辅种 skip-hash 恢复，默认 dry-run，先停源再启目标、失败回滚源端）。用户规则：4.6.7 只留 `star-space.net`（星空，不支持 5.3.0 客户端）等受限 tracker 种子，其他完成的种子（含 K/Z 历史种子）都迁回 5.3.0；跨站辅种也必须排除这些 tracker。修复 `qb_auth.py` 密码登录只认 `QBT_SID` 导致 4.6.7（Cookie 名为 `SID`）误判登录失败的问题。全套测试 92 条。

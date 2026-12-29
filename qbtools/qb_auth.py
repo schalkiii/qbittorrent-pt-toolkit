@@ -11,7 +11,7 @@ qBittorrent WebAPI 鉴权模块（同时被 skip-hash-check 与 tracker-tagger �
    - 注意：实测 X-API-Key 头在 v5.3.0 上返回 403，故统一使用 Bearer
 2. 用户名 + 密码（传统 Cookie 会话）
    - 先 POST /api/v2/auth/login 获取会话 Cookie
-   - 兼容新旧版本：旧版成功返回 200 + "Ok."，新版（4.6+）返回 204 且响应体为空
+   - 兼容新旧版本：成功可返回 200 + "Ok." 或 204 空响应；Cookie 名 5.x 为 QBT_SID*，4.6 旧版为 SID
 """
 
 import sys
@@ -123,7 +123,8 @@ class QBClient:
         if not (200 <= r.status_code < 300):
             raise AuthError(f'登录失败：HTTP {r.status_code} {r.text[:200]}')
 
-        if not any(c.startswith('QBT_SID') for c in session.cookies.keys()):
+        # qB 5.x Cookie 名为 QBT_SID_<port>（或 QBT_SID 前缀），4.6 等旧版为 SID
+        if not any(c == 'SID' or c.startswith('QBT_SID') for c in session.cookies.keys()):
             raise AuthError(f'登录失败：服务端未下发会话 Cookie（HTTP {r.status_code}）')
         return True
 

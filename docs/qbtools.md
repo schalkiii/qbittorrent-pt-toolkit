@@ -387,6 +387,43 @@ python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --user
 
 ---
 
+## 4.6.7 → 5.3.0 转种与同种跨站辅种恢复（qbittorrent-migrate-restore.py）
+
+适用场景：先用 qBittorrent 4.6.7 下载（避开 5.3.0 的 announce 积压、部分 tracker 防重复会话或客户端版本限制），下载完成后迁回主力 5.3.0 并恢复跨站辅种；4.6.7 上只保留 star-space（星空，`star-space.net`）这类不支持 5.3.0 客户端的 tracker 种子。
+
+### 执行流程与安全规则
+
+1. **默认预演**：不加 `--execute` 只输出统计和 JSON 报告（`outputs/migrate_restore_report.json`），不改动任何客户端。
+2. **迁移范围**：默认源端（4.6.7）所有盘符中 `progress=1` 且状态正常的种子；`--exclude-tracker`（默认 `star-space`）命中的种子留在源端，跨站辅种时 .torrent 的 `announce` / `announce-list` 命中这些关键词也会跳过。
+3. **先停源再启目标**：每批迁移先导出源端 `.torrent`，再 pause 源端种子，等源端停止后加进目标端（`seedMode=true` + `skip_checking=true`、`contentLayout=Original`、`paused=false` + `stopped=false`），轮询确认目标端进入做种态。目标端失败会自动 resume 回源端继续做种。
+4. **源端清理**：默认迁移成功后源端仅保持暂停（不删任务也不删文件）；加 `--remove-from-source` 才会在确认目标端做种后从源端移除（`deleteFiles=false`，保留磁盘数据）。
+5. **跨站辅种严格核验**：以目标端已健康做种的锚点为基准，找原 J 盘元数据（`_jdrive_torrents.json`）中内层文件签名相同的兄弟种子，再解析 `.torrent` 要求含根目录的全相对路径+字节大小与目标端 `torrents/files` 完全一致，并逐个 stat 磁盘文件确认存在且大小一致。已经健康做种的兄弟种子不动。
+6. **分片查询与限速**：目标端状态查询按 `hashes` 每片 50 个精确查询，不拉全量（4 万种子约 89MB）；跨站辅种默认每批 20 个、批间隔 3 秒，避免 announce 洪峰触发 tracker 限流。
+
+### 常用命令
+
+```powershell
+# 1) 只读预演
+python qbtools/qbittorrent-migrate-restore.py
+
+# 2) 正式迁移 + 恢复跨站辅种（迁移成功的在 4.6.7 保持暂停）
+python qbtools/qbittorrent-migrate-restore.py --execute
+
+# 3) 正式执行并把已迁走的种子从 4.6.7 移除（不删磁盘数据）
+python qbtools/qbittorrent-migrate-restore.py --execute --remove-from-source
+
+# 4) 主种子之前已迁好，只补跨站辅种
+python qbtools/qbittorrent-migrate-restore.py --execute --skip-main-migrate
+```
+
+鉴权与文件参数：`--source-host`（默认 `http://127.0.0.1:9092`）/`--source-username`/`--source-password`；目标端默认读 5.3.0 便携版 ini 里的 `APIKey` 走 Bearer token（也可用 `--target-token` 或 `--target-host` 覆盖）；`--plan-file` 可重复传入多个下载计划 JSON（含 `orig_hash`），这些计划内 hash 即使尚未下完也不会被当作跨站辅种提前加到目标端。
+
+### 鉴权模块兼容说明（qb_auth.py）
+
+qBittorrent 5.x 的会话 Cookie 名是 `QBT_SID_<port>`（或 `QBT_SID` 前缀），而 4.6 等旧版是 **`SID`**；`qb_auth.py` 密码登录校验已同时接受 `SID` 与 `QBT_SID*`，避免对 4.6.7 登录返回 200 却报「未下发会话 Cookie」。
+
+---
+
 ## License
 
 MIT

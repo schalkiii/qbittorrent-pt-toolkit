@@ -178,21 +178,39 @@ def push(webhook: str, text: str, card: dict | None = None, secret: str = "") ->
 
 
 def _md_escape(text: str) -> str:
-    return str(text or "").replace("|", "/").replace("[", "（").replace("]", "）").strip()
+    return (str(text or "").replace("|", "/").replace("[", "（").replace("]", "）")
+            .replace("<", "＜").replace(">", "＞").strip())
 
 
 def _site_link(name: str, url: str) -> str:
     clean = _md_escape(name)
-    safe_url = str(url or "").replace("|", "%7C").replace(" ", "%20")
+    safe_url = str(url or "").replace("|", "%7C").replace(" ", "%20").replace("<", "").replace(">", "")
     if safe_url.startswith("http"):
         return f"[{clean}]({safe_url})"
     return clean
 
 
 def _progress_bar(pct: float, width: int = 10) -> str:
+    """用等宽 emoji 方块做进度条（比 █░ 在非等宽字体下对齐稳定得多）。"""
     pct = max(0.0, min(100.0, pct))
     filled = round(pct / 100 * width)
-    return "█" * filled + "░" * (width - filled)
+    return "🟩" * filled + "⬜" * (width - filled)
+
+
+def _md_text(content: str, notation: bool = False) -> dict:
+    el = {"tag": "markdown", "content": content}
+    if notation:
+        el["text_size"] = "notation"
+    return el
+
+
+def _md_table(headers: list[str], aligns: list[str], rows: list[list[str]]) -> dict:
+    align_sep = {"left": ":---", "center": ":---:", "right": "---:"}
+    sep = "| " + " | ".join(align_sep.get(a, ":---") for a in aligns) + " |"
+    lines = ["| " + " | ".join(headers) + " |", sep]
+    for row in rows:
+        lines.append("| " + " | ".join(row) + " |")
+    return _md_text("\n".join(lines))
 
 
 def _remaining_str(active_until: str, now: datetime) -> str:
@@ -230,7 +248,14 @@ def _sort_key_active(item, now: datetime):
 
 def build_site_free_card(results: list, generated: str, source_label: str,
                          partial_note: str = "", now: datetime | None = None) -> dict:
-    """构建站免检测飞书交互卡片（wide_screen 宽屏 + 分栏指标 + Markdown 表格 + 进度条）。"""
+    """构建 Card JSON 2.0 飞书交互卡片（原生渲染 Markdown 表格，非 lark_md 伪表格）。
+
+    关键约束（来自飞书官方文档与社区实测）：
+    - 只有 schema="2.0" 且元素放在 body.elements 下的 markdown 组件才渲染 GFM 表格；
+      1.0 卡片的 lark_md / markdown 只支持子集，表格会原样输出竖线。
+    - 2.0 不支持 note 组件（报 400），页脚用 markdown + text_size="notation"。
+    - 单卡最多 5 个表格组件，本卡片最多输出 4 张表（生效/预告/进度/异常合并），余量充足。
+    """
     now = now or datetime.now()
     groups: dict[str, list] = {
         k: [r for r in results if r.status == k]
@@ -263,91 +288,82 @@ def build_site_free_card(results: list, generated: str, source_label: str,
                 {"is_short": True, "text": {"tag": "lark_md", "content": f"⚠️ **异常/失效**\n{n_bad} 站"}},
             ],
         },
-        {"tag": "hr"},
     ]
 
-    # 生效中：按截止时间由近到远排序，方便优先抢救快结束的
+    # 1) 生效中：按截止时间由近到远排序，方便优先抢救快结束的
     actives = sorted(groups["active"], key=lambda r: _sort_key_active(r, now))
-    lines = [f"**🟢 当前站免生效中（{n_active}）**"]
+    elements += [{"tag": "hr"}, _md_text(f"**🟢 当前站免生效中（{n_active}）**")]
     if actives:
-        lines += ["| 站点 | 免费截止 | 剩余 |", "| :--- | :--- | ---: |"]
-        for r in actives[:MAX_ACTIVE_ROWS]:
-            lines.append(
-                f"| {_site_link(r.name, r.url)} | {_md_escape(r.active_until or '—')} "
-                f"| {_remaining_str(r.active_until, now)} |"
-            )
+        rows = [[_site_link(r.name, r.url), _md_escape(r.active_until or "—"), _remaining_str(r.active_until, now)]
+                for r in actives[:MAX_ACTIVE_ROWS]]
+        elements.append(_md_table(["站点", "免费截止", "剩余"], ["left", "left", "right"], rows))
         if len(actives) > MAX_ACTIVE_ROWS:
-            lines.append(f"\n> 其余 **{len(actives) - MAX_ACTIVE_ROWS}** 站详见本地报告")
+            elements.append(_md_text(f"其余 {len(actives) - MAX_ACTIVE_ROWS} 个站免站点详见本地报告", notation=True))
     else:
-        lines.append("暂无站点处于全站免状态。")
-    elements.append({"tag": "markdown", "content": "\n".join(lines)})
+        elements.append(_md_text("暂无站点处于全站免状态。"))
 
-    # 即将开启
+    # 2) 即将开启
     ups = sorted(groups["upcoming"], key=lambda r: r.upcoming_start or "")
-    lines = [f"**🟡 即将开启站免（{n_up}）**"]
+    elements += [{"tag": "hr"}, _md_text(f"**🟡 即将开启站免（{n_up}）**")]
     if ups:
-        lines += ["| 站点 | 开始时间 | 结束时间 |", "| :--- | :--- | :--- |"]
-        for r in ups[:MAX_UPCOMING_ROWS]:
-            lines.append(
-                f"| {_site_link(r.name, r.url)} | {_md_escape(r.upcoming_start or '—')} "
-                f"| {_md_escape(r.upcoming_end or '—')} |"
-            )
+        rows = [[_site_link(r.name, r.url), _md_escape(r.upcoming_start or "—"), _md_escape(r.upcoming_end or "—")]
+                for r in ups[:MAX_UPCOMING_ROWS]]
+        elements.append(_md_table(["站点", "开始时间", "结束时间"], ["left", "left", "left"], rows))
         if len(ups) > MAX_UPCOMING_ROWS:
-            lines.append(f"\n> 其余 **{len(ups) - MAX_UPCOMING_ROWS}** 站详见本地报告")
+            elements.append(_md_text(f"其余 {len(ups) - MAX_UPCOMING_ROWS} 个预告站点详见本地报告", notation=True))
     else:
-        lines.append("近期暂无预告中的站免窗口。")
-    elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
+        elements.append(_md_text("近期暂无预告中的站免窗口。"))
 
-    # 站免池 / 捐赠进度
+    # 3) 站免池 / 捐赠进度（进度条放独立列，百分比右对齐）
     pools = groups["progress"] + groups["pool"]
     if pools:
         with_pct = [r for r in pools if r.progress is not None or r.pool_progress is not None]
         with_pct.sort(key=lambda r: -float(r.progress if r.progress is not None else r.pool_progress))
         without_pct = [r for r in pools if r not in with_pct]
-        plines = [f"**🏊 站免池 / 捐赠众筹进度（{len(pools)}）**"]
-        for r in with_pct[:MAX_POOL_ROWS]:
-            pct = float(r.progress if r.progress is not None else r.pool_progress)
-            plines.append(
-                f"- {_site_link(r.name, r.url)}　`{_progress_bar(pct)}` **{pct:.2f}%**"
-            )
-        if len(with_pct) > MAX_POOL_ROWS:
-            plines.append(f"- 另有 {len(with_pct) - MAX_POOL_ROWS} 个进度项见报告")
+        elements += [{"tag": "hr"}, _md_text(f"**🏊 站免池 / 捐赠众筹进度（{len(pools)}）**")]
+        if with_pct:
+            rows = []
+            for r in with_pct[:MAX_POOL_ROWS]:
+                pct = float(r.progress if r.progress is not None else r.pool_progress)
+                rows.append([_site_link(r.name, r.url), _progress_bar(pct), f"{pct:.2f}%"])
+            elements.append(_md_table(["站点", "进度", "百分比"], ["left", "center", "right"], rows))
+            if len(with_pct) > MAX_POOL_ROWS:
+                elements.append(_md_text(f"其余 {len(with_pct) - MAX_POOL_ROWS} 个进度项见报告", notation=True))
         if without_pct:
             names = "、".join(_site_link(r.name, r.url) for r in without_pct[:12])
             extra = f" 等 {len(without_pct)} 站" if len(without_pct) > 12 else ""
-            plines.append(f"- 有站免池入口（未公布进度）：{names}{extra}")
-        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(plines)}]
+            elements.append(_md_text(f"有站免池入口但未公布进度：{names}{extra}", notation=True))
 
-    # 异常与登录失效
+    # 4) 异常与登录失效（合并成一张表，控制在 5 张表上限内）
     bads = groups["login_required"] + groups["error"]
     if bads:
-        blines = [f"**⚠️ 登录态 / 访问异常提醒（{len(bads)}）**"]
-        for r in groups["login_required"][:MAX_ERROR_ROWS]:
-            blines.append(f"- {_site_link(r.name, r.url)}：`Cookie 失效`（可运行 CookieCloud 同步）")
-        for r in groups["error"][:MAX_ERROR_ROWS]:
-            blines.append(f"- {_site_link(r.name, r.url)}：`{_md_escape(r.error or '访问失败')[:50]}`")
-        remain = len(bads) - min(len(groups["login_required"]), MAX_ERROR_ROWS) \
-            - min(len(groups["error"]), MAX_ERROR_ROWS)
-        if remain > 0:
-            blines.append(f"- 其余 **{remain}** 个异常站点详见报告")
-        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(blines)}]
+        elements += [{"tag": "hr"}, _md_text(f"**⚠️ 登录态 / 访问异常提醒（{len(bads)}）**")]
+        brows = []
+        for r in groups["login_required"]:
+            brows.append([_site_link(r.name, r.url), "登录失效", _md_escape(r.note or "Cookie 失效")[:40]])
+        for r in groups["error"]:
+            brows.append([_site_link(r.name, r.url), "访问异常", _md_escape(r.error or "访问失败")[:40]])
+        elements.append(_md_table(["站点", "类型", "说明"], ["left", "left", "left"], brows[:MAX_ERROR_ROWS]))
+        if len(brows) > MAX_ERROR_ROWS:
+            elements.append(_md_text(f"其余 {len(brows) - MAX_ERROR_ROWS} 个异常站点详见本地报告", notation=True))
 
-    footer = f"扫描时间：{generated} · 来源：{_md_escape(source_label)} · 共 {len(results)} 站"
+    footer = f"扫描时间：{generated} · 来源：{source_label} · 共 {len(results)} 站"
     if partial_note:
         footer += f" · {partial_note}"
     elements += [
         {"tag": "hr"},
-        {"tag": "note", "elements": [{"tag": "plain_text", "content": footer}]},
-        {"tag": "note", "elements": [{"tag": "plain_text", "content": "报告：pt_claim/reports/SITE_FREE_CHECK.md · 只读检测，不捐赠不改种子"}]},
+        _md_text(footer, notation=True),
+        _md_text("报告：pt_claim/reports/SITE_FREE_CHECK.md · 只读检测，不捐赠不改种子", notation=True),
     ]
 
     return {
+        "schema": "2.0",
         "config": {"wide_screen_mode": True},
         "header": {
             "title": {"tag": "plain_text", "content": title},
             "template": template,
         },
-        "elements": elements,
+        "body": {"elements": elements},
     }
 
 

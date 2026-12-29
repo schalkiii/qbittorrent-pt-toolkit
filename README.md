@@ -41,6 +41,9 @@ python -m pip install -r requirements.txt
 # qBittorrent：先预览，确认后再执行
 python qbtools\qbittorrent-skip-hash-check.py --host http://127.0.0.1:8080 --token qbt_xxx --filter checking --out checking.xlsx
 
+# 4.6.7 已完成种子迁回 5.3.0 + 跨站辅种 skip-hash 恢复（默认预演，--execute 执行）
+python qbtools\qbittorrent-migrate-restore.py
+
 # PT 认领：先巡检或演练
 python pt_claim\pt_claim.py survey --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml
 python pt_claim\pt_claim.py claim --sites pt_claim\sites_mp.yaml --config pt_claim\config.yaml --dry-run

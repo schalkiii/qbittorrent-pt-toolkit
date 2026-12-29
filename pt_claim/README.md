@@ -242,7 +242,9 @@ python pt_claim\site_free_check.py --days-ahead 90
 
 ### 飞书卡片推送
 
-默认解析到 Webhook 就会在生成报告后自动推送一张交互卡片；推送失败只告警、不影响脚本退出码，卡片发送失败会自动回退纯文本。卡片包含：宽屏彩色标题（有生效站免为绿色、仅有预告为青色、其余为蓝色）、四格核心指标、生效中站点表格（带站点超链接、按截止时间从近到远排序并计算剩余时长，最多 15 行）、即将开启窗口表格、站免池/捐赠进度条（`█░` 字符条）以及登录失效/访问异常提醒。
+默认解析到 Webhook 就会在生成报告后自动推送一张 **Card JSON 2.0** 交互卡片；推送失败只告警、不影响脚本退出码，卡片发送失败会自动回退纯文本。卡片包含：宽屏彩色标题（有生效站免为绿色、仅有预告为青色、其余为蓝色）、四格核心指标、生效中站点原生表格（带站点超链接、按截止时间从近到远排序并计算剩余时长，最多 15 行）、即将开启窗口表格、站免池/捐赠进度表格（`🟩⬜` emoji 进度条 + 独立右对齐百分比列）以及合并的登录失效/访问异常表格。页脚使用 `text_size: "notation"` 小字（2.0 不支持 `note` 组件）。
+
+> 为什么必须用 Card JSON 2.0：飞书 1.0 卡片的 `lark_md` 只支持 Markdown 子集，不支持表格，会把 `| --- |` 原样输出；2.0 结构为顶层 `"schema": "2.0"` + `"body": {"elements": [...]}`，其 `markdown` 组件才能原生渲染表格（单卡表格组件控制在 5 个以内，本脚本最多 4 个）。
 
 Webhook 解析优先级：`--feishu-webhook` > 环境变量 `SITE_FREE_FEISHU_WEBHOOK` / `FEISHU_WEBHOOK` > `pt_claim/config.yaml` 的 `feishu.webhook` > `pt_claim/data/feishu_webhook.txt`（单行 URL）> 复用 `pt_claim/data/tangpt_feishu_webhook.txt`（唐PT 已配置的机器人）。以上都未配置则跳过推送。
 
