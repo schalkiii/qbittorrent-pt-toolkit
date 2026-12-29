@@ -1016,7 +1016,8 @@ def connect_clients(args) -> tuple[QBClient, QBClient]:
 
 def load_plan_hashes(plan_files: list[Path] | None) -> tuple[set[str], set[str]]:
     """返回 (计划内全部 orig_hash 集合, 文件里记录的 all_hashes 兄弟集合仅供参考保护)。"""
-    files = plan_files or ([DEFAULT_PLAN] if DEFAULT_PLAN.exists() else [])
+    default_plans = [p for p in (DEFAULT_PLAN, REPO_ROOT / "pt_claim" / "logs" / "_dl_plan_baozi.json") if p.exists()]
+    files = plan_files or default_plans
     hashes, sibling_group = set(), set()
     for fp in files:
         if not fp or not fp.exists():
@@ -1148,8 +1149,8 @@ def main() -> int:
         sig_index = build_j_signature_index(j_meta)
         print(f"原 J 盘元数据: {len(j_meta)} 个种子，签名桶 {len(sig_index)} 个；当前可用锚点 {len(anchor_maps)} 个")
 
-        # 保护名单：所有计划内 orig_hash 与当前所有锚点，避免把将来要单独下载的种子提前做成辅种
-        protected = set(plan_hashes) | set(extra_hashes) | set(anchor_maps)
+        # 保护名单：计划内 orig_hash、当前所有锚点，以及源端仍在下载/未完成的种子（防止同一 infohash 正在 4.6.7 下载却被提前 skip-hash 到 5.3.0 造成双端汇报）
+        protected = set(plan_hashes) | set(extra_hashes) | set(anchor_maps) | {t["hash"].lower() for t in incomplete}
 
         if args.execute:
             print("[跨站辅种] 开始分批恢复同种辅种...", flush=True)
