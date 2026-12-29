@@ -497,6 +497,9 @@ def main() -> int:
     p.add_argument("--days-ahead", type=int, default=60, help="即将生效判定窗口天数，默认 60")
     p.add_argument("--json", type=Path, default=DEFAULT_JSON, help="输出 JSON 路径")
     p.add_argument("--md", type=Path, default=DEFAULT_MD, help="输出 Markdown 报告路径")
+    p.add_argument("--no-push", action="store_true", help="不推送飞书卡片（默认解析到 Webhook 时自动推送）")
+    p.add_argument("--feishu-webhook", default="", help="飞书机器人 Webhook；默认读环境变量/config.yaml/data 配置")
+    p.add_argument("--feishu-secret", default="", help="飞书机器人签名校验 Secret（可选）")
     args = p.parse_args()
 
     source = args.sites or next((s for s in DEFAULT_SITES if s.exists()), None)
@@ -532,6 +535,31 @@ def main() -> int:
         print(f"  {label}: {sum(1 for r in results if r.status == key)}")
     print(f"JSON: {args.json}")
     print(f"报告: {args.md}")
+
+    if not args.no_push:
+        try:
+            import feishu_notify
+
+            webhook = feishu_notify.resolve_webhook(args.feishu_webhook)
+            if webhook:
+                scope_parts = []
+                if args.only.strip():
+                    scope_parts.append(f"仅指定站点 {args.only.strip()[:40]}")
+                if args.start > 0 or args.limit > 0:
+                    scope_parts.append(f"第 {args.start or 1} 站起")
+                    if args.limit > 0:
+                        scope_parts.append(f"最多 {args.limit} 站")
+                partial_note = "，".join(scope_parts)
+                card = feishu_notify.build_site_free_card(
+                    results, generated, source.name, partial_note=partial_note
+                )
+                text = feishu_notify.build_site_free_text(results, generated, partial_note)
+                if not feishu_notify.push(webhook, text, card, feishu_notify.resolve_secret(args.feishu_secret)):
+                    print("[飞书] 推送未成功（不影响检测结果与退出码）", file=sys.stderr)
+            else:
+                print("[飞书] 未配置 Webhook，跳过推送（可用 --feishu-webhook 或 data/feishu_webhook.txt 配置）")
+        except Exception as exc:  # 推送失败绝不影响脚本退出码
+            print(f"[飞书] 推送模块异常已忽略：{type(exc).__name__}: {exc}", file=sys.stderr)
     return 0
 
 

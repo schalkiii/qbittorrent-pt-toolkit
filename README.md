@@ -48,7 +48,7 @@ python pt_claim\pt_claim.py claim --sites pt_claim\sites_mp.yaml --config pt_cla
 # PT 月报：只读消息详情，不登录站点
 python pt_claim\monthly_report.py
 
-# PT 站免检测：只读首页，输出 reports/SITE_FREE_CHECK.md
+# PT 站免检测：只读首页，输出 reports/SITE_FREE_CHECK.md，并推送飞书卡片（--no-push 可关闭）
 python pt_claim\site_free_check.py
 
 # 测试

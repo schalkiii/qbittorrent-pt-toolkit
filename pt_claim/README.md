@@ -18,9 +18,11 @@
 | `monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
 | `tangpt_redpacket.py` | 唐PT 红包领取：支持无头 HTTP 模式（Cookie + 站点 PoW 降级校验，计划任务默认）和 Kimi WebBridge 浏览器模式 |
 | `cookiecloud.py` | CookieCloud 客户端：拉取并解密站点 Cookie，写回唐PT 的 `sites_edge.yaml`（纯 Python AES，无额外依赖） |
-| `site_free_check.py` | 检测全部 PT 站的站免情况：限时全站 FREE/2X Free、站免捐赠/众筹进度、站免池进度与登录态异常 |
+| `site_free_check.py` | 检测全部 PT 站的站免情况：限时全站 FREE/2X Free、站免捐赠/众筹进度、站免池进度与登录态异常，支持飞书卡片推送 |
+| `feishu_notify.py` | 飞书自定义机器人卡片构建与发送（HMAC 签名、curl + requests 双通道、卡片失败回退纯文本、Webhook 脱敏） |
 | `site_free_check.bat` | 一键运行站免检测的批处理入口（无凭据，支持透传参数） |
 | `tests/test_site_free_check.py` | 站免日期区间、进度、倒计时、站免池和登录态判定的单元测试 |
+| `tests/test_feishu_notify.py` | 飞书卡片构建、截断、签名、Webhook 优先级与脱敏回退测试 |
 | `tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 调用的启动脚本 |
 | `reports/MONTHLY_REPORT_20261213.md` | 2026-06～2026-11 月度认领汇总和逐站明细 |
 | `reports/MONTHLY_REWARD_REPORT_20261213.md` | 同期魔力/工分/爆米花等奖励报告 |
@@ -237,6 +239,32 @@ python pt_claim\site_free_check.py --days-ahead 90
 2. 首页明确写「全站 Free 生效中」但无日期的横幅，以及 JS 倒计时 `promoTime`（如 OldToons）；静态写「生效中」但日期已过的历史公告不会误判为生效。
 3. 站免捐赠 / 众筹进度百分比（如 13City `站免捐赠: [捐赠进度：77.17%]`）。
 4. 站免池入口及进度（如猫站、熊猫高清、躺平、织梦、PlayLet、HDVIDEO），自动兼容 `sitefreepool.php`、`freeleech_pool.php`、`magic_pool.php` 等自定义路径。
+
+### 飞书卡片推送
+
+默认解析到 Webhook 就会在生成报告后自动推送一张交互卡片；推送失败只告警、不影响脚本退出码，卡片发送失败会自动回退纯文本。卡片包含：宽屏彩色标题（有生效站免为绿色、仅有预告为青色、其余为蓝色）、四格核心指标、生效中站点表格（带站点超链接、按截止时间从近到远排序并计算剩余时长，最多 15 行）、即将开启窗口表格、站免池/捐赠进度条（`█░` 字符条）以及登录失效/访问异常提醒。
+
+Webhook 解析优先级：`--feishu-webhook` > 环境变量 `SITE_FREE_FEISHU_WEBHOOK` / `FEISHU_WEBHOOK` > `pt_claim/config.yaml` 的 `feishu.webhook` > `pt_claim/data/feishu_webhook.txt`（单行 URL）> 复用 `pt_claim/data/tangpt_feishu_webhook.txt`（唐PT 已配置的机器人）。以上都未配置则跳过推送。
+
+签名 Secret（可选，机器人开了「签名校验」才需要）优先级：`--feishu-secret` > 环境变量 `SITE_FREE_FEISHU_SECRET` / `FEISHU_SECRET` > `config.yaml` 的 `feishu.secret`。
+
+```yaml
+# pt_claim/config.yaml（已 gitignore）可选配置：
+feishu:
+  webhook: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+  secret: ""   # 未开启签名校验可留空
+```
+
+```powershell
+# 关闭本次推送（用于本地试跑/部分站点测试）
+python pt_claim\site_free_check.py --no-push
+python pt_claim\site_free_check.py --only "LaJiDui,我的pt" --no-push
+
+# 指定另一个群机器人或签名 Secret 推送
+python pt_claim\site_free_check.py --feishu-webhook "https://open.feishu.cn/open-apis/bot/v2/hook/xxxx" --feishu-secret "xxx"
+```
+
+发送通道参考 SeedHound / ai-ide-daily-checkin 实战做法：优先 `curl`（Windows 自动加 `--ssl-no-revoke` 避免证书吊销离线检查失败），失败后回退 `requests`；Webhook 不会硬编码进代码或完整打印到报错日志中。
 
 ## 一键
 

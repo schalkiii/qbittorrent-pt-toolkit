@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""飞书自定义机器人卡片推送工具（供 site_free_check 等只读脚本复用）。
+
+参考 SeedHound 的卡片布局/HMAC 签名与 ai-ide-daily-checkin 的双通道发送：
+- 推送通道：curl 主通道（Windows 加 --ssl-no-revoke 规避证书吊销离线检查失败）+ requests 兜底
+- 消息格式：优先 interactive 卡片，卡片失败自动回退纯文本
+- 安全约束：Webhook 不硬编码进仓库、日志/异常信息中的 Webhook 一律脱敏；推送失败仅告警，不影响退出码
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import requests
+import yaml
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "config.yaml"
+WEBHOOK_FILE = BASE_DIR / "data" / "feishu_webhook.txt"
+# 复用唐PT 已配置好的飞书群机器人作为兜底（data/ 已 gitignore）
+FALLBACK_WEBHOOK_FILE = BASE_DIR / "data" / "tangpt_feishu_webhook.txt"
+
+MAX_ACTIVE_ROWS = 15
+MAX_UPCOMING_ROWS = 10
+MAX_POOL_ROWS = 10
+MAX_ERROR_ROWS = 8
+
+
+def gen_sign(timestamp: str, secret: str) -> str:
+    """飞书自定义机器人签名：以 f"{timestamp}\\n{secret}" 为 HMAC-SHA256 密钥对空串签名再 Base64。"""
+    string_to_sign = f"{timestamp}\n{secret}"
+    digest = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("utf-8")
+
+
+def _load_feishu_cfg(config_path: Path = CONFIG_PATH) -> dict:
+    try:
+        doc = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        cfg = doc.get("feishu") or {}
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+
+
+def _read_first_line(path: Path) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
+    except OSError:
+        pass
+    return ""
+
+
+def resolve_webhook(cli_value: str = "", config_path: Path = CONFIG_PATH) -> str:
+    """webhook 优先级：CLI > 环境变量 > config.yaml feishu.webhook > data/feishu_webhook.txt > 唐PT webhook。"""
+    if cli_value and cli_value.strip():
+        return cli_value.strip()
+    for env_key in ("SITE_FREE_FEISHU_WEBHOOK", "FEISHU_WEBHOOK"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return env_val
+    cfg = _load_feishu_cfg(config_path)
+    cfg_hook = str(cfg.get("webhook") or "").strip()
+    if cfg_hook:
+        return cfg_hook
+    for path in (WEBHOOK_FILE, FALLBACK_WEBHOOK_FILE):
+        hook = _read_first_line(path)
+        if hook:
+            return hook
+    return ""
+
+
+def resolve_secret(cli_value: str = "", config_path: Path = CONFIG_PATH) -> str:
+    """secret 优先级：CLI > 环境变量 > config.yaml feishu.secret；未启用签名的机器人留空即可。"""
+    if cli_value and cli_value.strip():
+        return cli_value.strip()
+    for env_key in ("SITE_FREE_FEISHU_SECRET", "FEISHU_SECRET"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return env_val
+    return str(_load_feishu_cfg(config_path).get("secret") or "").strip()
+
+
+def _redact(text: str, webhook: str) -> str:
+    if webhook:
+        text = text.replace(webhook, "***")
+        # 兼容错误堆栈中只带 token 路径的情况
+        token = webhook.rstrip("/").rsplit("/", 1)[-1]
+        if len(token) >= 12:
+            text = text.replace(token, "***")
+    return text
+
+
+def _ok_response(status_code: int, body: dict) -> bool:
+    return status_code == 200 and (body.get("code") == 0 or body.get("StatusCode") == 0)
+
+
+def _send_once(webhook: str, payload: dict, label: str, timeout: int = 15) -> bool:
+    """发送单次 payload：curl 主通道 + requests 兜底；所有报错脱敏且不抛出。"""
+    body = json.dumps(payload, ensure_ascii=False)
+    try:
+        args = [
+            "curl", "-sS", "--max-time", str(timeout),
+            "-H", "Content-Type: application/json", "-d", body, webhook,
+        ]
+        if sys.platform == "win32":
+            args.insert(1, "--ssl-no-revoke")
+        r = subprocess.run(
+            args, capture_output=True, text=True, timeout=timeout + 5,
+            check=False, encoding="utf-8", errors="replace",
+        )
+        out = (r.stdout or "").strip()
+        try:
+            data = json.loads(out) if out else {}
+        except ValueError:
+            data = {}
+        if r.returncode == 0 and isinstance(data, dict) and _ok_response(200, data):
+            print(f"[飞书] {label}推送成功（curl）")
+            return True
+        detail = _redact(out[:200] if out else (r.stderr or "")[:200], webhook)
+        raise RuntimeError(f"curl rc={r.returncode}: {detail}")
+    except Exception as exc:
+        msg = _redact(f"{type(exc).__name__}: {exc}"[:200], webhook)
+        print(f"[飞书] {label} curl 推送失败（{msg}），尝试 requests 兜底...", file=sys.stderr)
+
+    try:
+        resp = requests.post(webhook, json=payload, timeout=timeout)
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and _ok_response(resp.status_code, data):
+            print(f"[飞书] {label}推送成功（requests）")
+            return True
+        print(f"[飞书] {label} requests 推送失败：HTTP {resp.status_code} "
+              f"{_redact(resp.text[:200], webhook)}", file=sys.stderr)
+    except Exception as exc:
+        msg = _redact(f"{type(exc).__name__}: {exc}"[:200], webhook)
+        print(f"[飞书] {label} requests 推送异常：{msg}", file=sys.stderr)
+    return False
+
+
+def _with_sign(payload: dict, secret: str) -> dict:
+    if not secret:
+        return payload
+    ts = str(int(time.time()))
+    return {"timestamp": ts, "sign": gen_sign(ts, secret), **payload}
+
+
+def push(webhook: str, text: str, card: dict | None = None, secret: str = "") -> bool:
+    """优先发卡片，失败回退纯文本；任何异常仅告警并返回 False，绝不影响主流程退出码。"""
+    if not webhook or not webhook.startswith("https://"):
+        return False
+    try:
+        if card is not None:
+            payload = _with_sign({"msg_type": "interactive", "card": card}, secret)
+            if _send_once(webhook, payload, "卡片"):
+                return True
+            print("[飞书] 卡片推送失败，回退纯文本消息...", file=sys.stderr)
+        payload = _with_sign(
+            {"msg_type": "text", "content": {"text": text}}, secret
+        )
+        return _send_once(webhook, payload, "文本")
+    except Exception as exc:
+        print(f"[飞书] 推送异常已忽略：{_redact(str(exc)[:200], webhook)}", file=sys.stderr)
+        return False
+
+
+def _md_escape(text: str) -> str:
+    return str(text or "").replace("|", "/").replace("[", "（").replace("]", "）").strip()
+
+
+def _site_link(name: str, url: str) -> str:
+    clean = _md_escape(name)
+    safe_url = str(url or "").replace("|", "%7C").replace(" ", "%20")
+    if safe_url.startswith("http"):
+        return f"[{clean}]({safe_url})"
+    return clean
+
+
+def _progress_bar(pct: float, width: int = 10) -> str:
+    pct = max(0.0, min(100.0, pct))
+    filled = round(pct / 100 * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _remaining_str(active_until: str, now: datetime) -> str:
+    if not active_until or "未标明" in active_until:
+        return "—"
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            end = datetime.strptime(active_until, fmt)
+        except ValueError:
+            continue
+        secs = int((end - now).total_seconds())
+        if secs <= 0:
+            return "即将结束"
+        days, rem = divmod(secs, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins = rem // 60
+        if days:
+            return f"{days}天{hours}时"
+        if hours:
+            return f"{hours}时{mins}分"
+        return f"{mins}分钟"
+    return "—"
+
+
+def _sort_key_active(item, now: datetime):
+    until = getattr(item, "active_until", "") or ""
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return (0, datetime.strptime(until, fmt))
+        except ValueError:
+            continue
+    # 未标明结束时间的排在最后
+    return (1, datetime.max)
+
+
+def build_site_free_card(results: list, generated: str, source_label: str,
+                         partial_note: str = "", now: datetime | None = None) -> dict:
+    """构建站免检测飞书交互卡片（wide_screen 宽屏 + 分栏指标 + Markdown 表格 + 进度条）。"""
+    now = now or datetime.now()
+    groups: dict[str, list] = {
+        k: [r for r in results if r.status == k]
+        for k in ("active", "upcoming", "progress", "pool", "none", "login_required", "error")
+    }
+    n_active = len(groups["active"])
+    n_up = len(groups["upcoming"])
+    n_bad = len(groups["login_required"]) + len(groups["error"])
+
+    if n_active:
+        template, title = "green", f"🎉 PT 站免检测 · 生效中 {n_active} 站"
+    elif n_up:
+        template, title = "turquoise", f"⏰ PT 站免检测 · 即将开启 {n_up} 站"
+    else:
+        template, title = "blue", "📡 PT 站免检测报告"
+    if partial_note:
+        title += f"（{partial_note}）"
+
+    elements: list[dict] = [
+        {
+            "tag": "div",
+            "fields": [
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"🟢 **生效中**\n{n_active} 站"}},
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"🟡 **即将开启**\n{n_up} 站"}},
+                {
+                    "is_short": True,
+                    "text": {"tag": "lark_md",
+                             "content": f"🏊 **站免池/进度**\n{len(groups['pool']) + len(groups['progress'])} 站"},
+                },
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"⚠️ **异常/失效**\n{n_bad} 站"}},
+            ],
+        },
+        {"tag": "hr"},
+    ]
+
+    # 生效中：按截止时间由近到远排序，方便优先抢救快结束的
+    actives = sorted(groups["active"], key=lambda r: _sort_key_active(r, now))
+    lines = [f"**🟢 当前站免生效中（{n_active}）**"]
+    if actives:
+        lines += ["| 站点 | 免费截止 | 剩余 |", "| :--- | :--- | ---: |"]
+        for r in actives[:MAX_ACTIVE_ROWS]:
+            lines.append(
+                f"| {_site_link(r.name, r.url)} | {_md_escape(r.active_until or '—')} "
+                f"| {_remaining_str(r.active_until, now)} |"
+            )
+        if len(actives) > MAX_ACTIVE_ROWS:
+            lines.append(f"\n> 其余 **{len(actives) - MAX_ACTIVE_ROWS}** 站详见本地报告")
+    else:
+        lines.append("暂无站点处于全站免状态。")
+    elements.append({"tag": "markdown", "content": "\n".join(lines)})
+
+    # 即将开启
+    ups = sorted(groups["upcoming"], key=lambda r: r.upcoming_start or "")
+    lines = [f"**🟡 即将开启站免（{n_up}）**"]
+    if ups:
+        lines += ["| 站点 | 开始时间 | 结束时间 |", "| :--- | :--- | :--- |"]
+        for r in ups[:MAX_UPCOMING_ROWS]:
+            lines.append(
+                f"| {_site_link(r.name, r.url)} | {_md_escape(r.upcoming_start or '—')} "
+                f"| {_md_escape(r.upcoming_end or '—')} |"
+            )
+        if len(ups) > MAX_UPCOMING_ROWS:
+            lines.append(f"\n> 其余 **{len(ups) - MAX_UPCOMING_ROWS}** 站详见本地报告")
+    else:
+        lines.append("近期暂无预告中的站免窗口。")
+    elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
+
+    # 站免池 / 捐赠进度
+    pools = groups["progress"] + groups["pool"]
+    if pools:
+        with_pct = [r for r in pools if r.progress is not None or r.pool_progress is not None]
+        with_pct.sort(key=lambda r: -float(r.progress if r.progress is not None else r.pool_progress))
+        without_pct = [r for r in pools if r not in with_pct]
+        plines = [f"**🏊 站免池 / 捐赠众筹进度（{len(pools)}）**"]
+        for r in with_pct[:MAX_POOL_ROWS]:
+            pct = float(r.progress if r.progress is not None else r.pool_progress)
+            plines.append(
+                f"- {_site_link(r.name, r.url)}　`{_progress_bar(pct)}` **{pct:.2f}%**"
+            )
+        if len(with_pct) > MAX_POOL_ROWS:
+            plines.append(f"- 另有 {len(with_pct) - MAX_POOL_ROWS} 个进度项见报告")
+        if without_pct:
+            names = "、".join(_site_link(r.name, r.url) for r in without_pct[:12])
+            extra = f" 等 {len(without_pct)} 站" if len(without_pct) > 12 else ""
+            plines.append(f"- 有站免池入口（未公布进度）：{names}{extra}")
+        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(plines)}]
+
+    # 异常与登录失效
+    bads = groups["login_required"] + groups["error"]
+    if bads:
+        blines = [f"**⚠️ 登录态 / 访问异常提醒（{len(bads)}）**"]
+        for r in groups["login_required"][:MAX_ERROR_ROWS]:
+            blines.append(f"- {_site_link(r.name, r.url)}：`Cookie 失效`（可运行 CookieCloud 同步）")
+        for r in groups["error"][:MAX_ERROR_ROWS]:
+            blines.append(f"- {_site_link(r.name, r.url)}：`{_md_escape(r.error or '访问失败')[:50]}`")
+        remain = len(bads) - min(len(groups["login_required"]), MAX_ERROR_ROWS) \
+            - min(len(groups["error"]), MAX_ERROR_ROWS)
+        if remain > 0:
+            blines.append(f"- 其余 **{remain}** 个异常站点详见报告")
+        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(blines)}]
+
+    footer = f"扫描时间：{generated} · 来源：{_md_escape(source_label)} · 共 {len(results)} 站"
+    if partial_note:
+        footer += f" · {partial_note}"
+    elements += [
+        {"tag": "hr"},
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": footer}]},
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": "报告：pt_claim/reports/SITE_FREE_CHECK.md · 只读检测，不捐赠不改种子"}]},
+    ]
+
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "title": {"tag": "plain_text", "content": title},
+            "template": template,
+        },
+        "elements": elements,
+    }
+
+
+def build_site_free_text(results: list, generated: str, partial_note: str = "") -> str:
+    """纯文本兜底内容（卡片发送失败时使用）。"""
+    actives = [r for r in results if r.status == "active"]
+    ups = [r for r in results if r.status == "upcoming"]
+    bads = [r for r in results if r.status in ("login_required", "error")]
+    lines = [f"PT 站免检测（{generated}）{('[' + partial_note + ']') if partial_note else ''}"]
+    lines.append(f"生效中 {len(actives)} 站，即将开启 {len(ups)} 站，异常/失效 {len(bads)} 站")
+    for r in actives:
+        lines.append(f"- [生效] {r.name} 至 {r.active_until}")
+    for r in ups:
+        lines.append(f"- [预告] {r.name} {r.upcoming_start} ~ {r.upcoming_end}")
+    lines.append("报告：pt_claim/reports/SITE_FREE_CHECK.md")
+    return "\n".join(lines)

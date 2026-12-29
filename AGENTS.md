@@ -45,7 +45,8 @@ Python 3 + requests + pandas + openpyxl；PT 认领模块另用 PyYAML，浏览�
 | `pt_claim/monthly_report.py` | 从站内短讯详情生成月度认领/奖励报告，可重复运行 |
 | `pt_claim/tangpt_redpacket.py` | 唐PT 红包领取：`--http` 无头模式（CookieCloud/ Cookie + 站点 PoW 降级校验）或 Kimi WebBridge 浏览器 UI，支持单次和守护 |
 | `pt_claim/cookiecloud.py` | CookieCloud 客户端：拉取并解密 Cookie，写回 `sites_edge.yaml`（纯 Python AES） |
-| `pt_claim/site_free_check.py` | 全 PT 站站免检测：限时全站免、捐赠/众筹进度、站免池进度（只读首页与池页面） |
+| `pt_claim/site_free_check.py` | 全 PT 站站免检测：限时全站免、捐赠/众筹进度、站免池进度（只读首页与池页面），默认推送飞书卡片（`--no-push` 关闭） |
+| `pt_claim/feishu_notify.py` | 飞书卡片构建与发送：HMAC 签名、curl（Windows `--ssl-no-revoke`）+ requests 兜底、卡片失败回退文本、Webhook 脱敏且不影响退出码 |
 | `pt_claim/tangpt_redpacket_daily.ps1` | 计划任务 `TangPT_RedPacket_Daily` 每天 00:00 的启动脚本 |
 | `pt_claim/claim_all.ps1` | PT 认领一键入口 |
 | `pt_claim/reports/` | 历史登录态检查、认领复核和月报成稿 |
@@ -86,3 +87,4 @@ PT 子模块的配置、Cookie、日志都在 `pt_claim/` 下，已在 `.gitigno
 - 2026-12-21：唐PT 红包新增 `--http` 无头模式（从 `pt_claim/data/sites_edge.yaml` 读 Cookie，PoW 降级校验换令牌），计划任务启动脚本默认改为 `--http`，不再检查 WebBridge 端口；`-Browser` 可切回浏览器模式。实测一次领取 20 个红包、+226,473 魔力；红包脚本测试增至 18 条，全套 40 条通过。
 - 2026-12-25：唐PT 无头模式新增 CookieCloud 自动同步（`pt_claim/cookiecloud.py`，参考 reseedhound 算法，纯 Python AES 解密 legacy/fixed-iv，配置在忽略的 `pt_claim/config.yaml` `cookiecloud:` 段）；启动时拉取并写回 `sites_edge.yaml`，Cookie 600 秒内过期或站点返回登录失效时自动重新拉取，连续 3 次失败才停。实测同步后 Cookie 有效期至 2027-12-13，`latest` 接口正常；全套测试 55 条。
 - 2026-12-27：新增 `pt_claim/site_free_check.py` 全 PT 站站免检测，覆盖限时全站免/2X Free、捐赠众筹进度、站免池进度（兼容 `sitefreepool.php`/`freeleech_pool.php`/`magic_pool.php` 与 JS `promoTime` 倒计时），只读首页与池页面；122 站实测生效中 7、即将生效 2、捐赠进度 1、站免池 7、登录失效 2、访问异常 11，全套测试 70 条。
+- 2026-12-29：站免检测接入飞书交互卡片推送（新增 `pt_claim/feishu_notify.py`，默认复用 `data/tangpt_feishu_webhook.txt`，支持 `config.yaml` `feishu.webhook`/`secret`、环境变量与 CLI 覆盖、`--no-push`），卡片含分栏指标、按截止排序的生效表格、进度条与异常提醒；curl 主通道 + requests 兜底，卡片失败回退文本，推送失败不影响退出码且日志脱敏 Webhook。全套测试 78 条，122 站实推成功。
