@@ -1016,7 +1016,8 @@ def connect_clients(args) -> tuple[QBClient, QBClient]:
 
 def load_plan_hashes(plan_files: list[Path] | None) -> tuple[set[str], set[str]]:
     """返回 (计划内全部 orig_hash 集合, 文件里记录的 all_hashes 兄弟集合仅供参考保护)。"""
-    default_plans = [p for p in (DEFAULT_PLAN, REPO_ROOT / "pt_claim" / "logs" / "_dl_plan_baozi.json") if p.exists()]
+    default_plans = [p for p in (DEFAULT_PLAN, REPO_ROOT / "pt_claim" / "logs" / "_dl_plan_baozi.json",
+                                 REPO_ROOT / "pt_claim" / "logs" / "_dl_plan_midnight.json") if p.exists()]
     files = plan_files or default_plans
     hashes, sibling_group = set(), set()
     for fp in files:
