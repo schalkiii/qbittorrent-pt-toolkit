@@ -16,6 +16,7 @@ import html
 import json
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -350,7 +351,7 @@ def load_sites(path: Path, only: set[str], start: int, limit: int) -> list[dict]
     return sites
 
 
-def check_site(raw: dict, timeout: int, days_ahead: int) -> SiteResult:
+def check_site(raw: dict, timeout: int, days_ahead: int, retries: int = 2) -> SiteResult:
     name = str(raw.get("name") or "").strip()
     url = str(raw.get("url") or "").strip().rstrip("/")
     result = SiteResult(name=name, url=url)
@@ -358,22 +359,35 @@ def check_site(raw: dict, timeout: int, days_ahead: int) -> SiteResult:
         result.status = "error"
         result.error = "缺少 URL"
         return result
-    try:
-        resp = requests.get(
-            url,
-            headers={"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
-            cookies=parse_cookie(raw.get("cookie")),
-            timeout=timeout,
-            allow_redirects=True,
-        )
-    except requests.RequestException as exc:
-        result.status = "error"
-        result.error = f"{type(exc).__name__}: {str(exc)[:120]}"
-        return result
+    # 站点偶发 502/503/504 或连接抖动时自动重试，避免把临时故障误判成站免消失
+    resp = None
+    last_err = ""
+    for attempt in range(max(0, retries) + 1):
+        try:
+            resp = requests.get(
+                url,
+                headers={"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+                cookies=parse_cookie(raw.get("cookie")),
+                timeout=timeout,
+                allow_redirects=True,
+            )
+            if resp.status_code in (502, 503, 504) and attempt < retries:
+                last_err = f"HTTP {resp.status_code}（重试后仍失败）"
+                time.sleep(2 * (attempt + 1))
+                continue
+            break
+        except requests.RequestException as exc:
+            last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
+            if attempt < retries:
+                time.sleep(2 * (attempt + 1))
+                continue
+            result.status = "error"
+            result.error = last_err
+            return result
 
-    if resp.status_code != 200:
+    if resp is None or resp.status_code != 200:
         result.status = "error"
-        result.error = f"HTTP {resp.status_code}"
+        result.error = f"HTTP {resp.status_code}" if resp is not None else (last_err or "无响应")
         return result
 
     raw_html = decode_response(resp)
@@ -494,6 +508,7 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=0, help="最多检测 N 个站点")
     p.add_argument("--workers", type=int, default=8, help="并发数，默认 8")
     p.add_argument("--timeout", type=int, default=15, help="单站超时秒数，默认 15")
+    p.add_argument("--retries", type=int, default=2, help="遇到 502/503/504 或网络异常时的重试次数，默认 2（设 0 关闭）")
     p.add_argument("--days-ahead", type=int, default=60, help="即将生效判定窗口天数，默认 60")
     p.add_argument("--json", type=Path, default=DEFAULT_JSON, help="输出 JSON 路径")
     p.add_argument("--md", type=Path, default=DEFAULT_MD, help="输出 Markdown 报告路径")
@@ -511,7 +526,7 @@ def main() -> int:
     print(f"站点来源: {source}，共 {len(sites)} 站，并发 {args.workers}")
     results: list[SiteResult] = []
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(check_site, s, args.timeout, args.days_ahead): s["name"] for s in sites}
+        futures = {pool.submit(check_site, s, args.timeout, args.days_ahead, args.retries): s["name"] for s in sites}
         for future in as_completed(futures):
             try:
                 results.append(future.result())

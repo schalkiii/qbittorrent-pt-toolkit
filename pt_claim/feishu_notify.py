@@ -296,7 +296,7 @@ def build_site_free_card(results: list, generated: str, source_label: str,
     if actives:
         rows = [[_site_link(r.name, r.url), _md_escape(r.active_until or "—"), _remaining_str(r.active_until, now)]
                 for r in actives[:MAX_ACTIVE_ROWS]]
-        elements.append(_md_table(["站点", "免费截止", "剩余"], ["left", "left", "right"], rows))
+        elements.append(_md_table(["站点", "免费截止", "剩余"], ["left", "left", "left"], rows))
         if len(actives) > MAX_ACTIVE_ROWS:
             elements.append(_md_text(f"其余 {len(actives) - MAX_ACTIVE_ROWS} 个站免站点详见本地报告", notation=True))
     else:
@@ -326,7 +326,7 @@ def build_site_free_card(results: list, generated: str, source_label: str,
             for r in with_pct[:MAX_POOL_ROWS]:
                 pct = float(r.progress if r.progress is not None else r.pool_progress)
                 rows.append([_site_link(r.name, r.url), _progress_bar(pct), f"{pct:.2f}%"])
-            elements.append(_md_table(["站点", "进度", "百分比"], ["left", "center", "right"], rows))
+            elements.append(_md_table(["站点", "进度", "百分比"], ["left", "left", "left"], rows))
             if len(with_pct) > MAX_POOL_ROWS:
                 elements.append(_md_text(f"其余 {len(with_pct) - MAX_POOL_ROWS} 个进度项见报告", notation=True))
         if without_pct:
