@@ -33,6 +33,9 @@
 
   # 4) 只补跨站辅种（主种子此前已迁好并在 5.3.0 做种）
   python qbtools/qbittorrent-migrate-restore.py --execute --skip-main-migrate
+
+  # 5) J 盘迁移时按类型分目录（Movies、TV、Anime、Godforbid、Games）
+  python qbtools/qbittorrent-migrate-restore.py --execute --organize-j
 """
 
 from __future__ import annotations
@@ -68,6 +71,89 @@ DEFAULT_REPORT = REPO_ROOT / "outputs" / "migrate_restore_report.json"
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+# ---------------------------------------------------------------------------
+# J 盘内容分类（保种价值清单与迁移脚本共用同一套规则，保证目录一致）
+# ---------------------------------------------------------------------------
+
+J_CATEGORY_DIRS = {
+    "movies": "J:\\Movies",
+    "tv": "J:\\TV",
+    "anime": "J:\\Anime",
+    "godforbid": "J:\\Godforbid",
+    "games": "J:\\Games",
+    "unsorted": "J:\\Unsorted",
+}
+
+ANIME_KEYWORDS = re.compile(
+    r"(?:Ani-Raws|LoliHouse|Lilith-Raws|NC-Raws|喵萌|极影|诸神|幻樱|雪飘|VCB-Studio.*(?:BD|OVA)|"
+    r"\[(?:GB|BIG5|简繁|简日|繁日)[^\]]*\])",
+    re.IGNORECASE,
+)
+TV_STRONG = re.compile(
+    r"(?:\bS\d{1,2}(?:\s*[-~]\s*S?\d{1,2})?\b|\bE\d{2}(?:\s*[-~]\s*E?\d{2})?\b|Season\s*\d+|第[0-9一二三四五六七八九十百]+[季集])",
+    re.IGNORECASE,
+)
+VIDEO_EXT = re.compile(r"\.(?:mkv|mp4|ts|avi)$", re.IGNORECASE)
+RELEASE_HINT = re.compile(r"(?:BluRay|WEB-?DL|WEBRip|DVDRip|BDRip|REMUX|2160p|1080p|4K|HDTV)", re.IGNORECASE)
+
+
+def classify_category_key(save_path: str, name: str, files: list) -> str:
+    """返回分类 key（J_CATEGORY_DIRS 的键）。files 为 [(相对路径, 大小)] 或 qB files API 项。"""
+    sp = str(save_path or "").replace("/", "\\").lower()
+    # 原有独立目录优先尊重原归属，避免把 Godforbid/Games 误判成普通电影
+    if sp.startswith("j:\\godforbid"):
+        return "godforbid"
+    if sp.startswith("j:\\games"):
+        return "games"
+
+    norm_files = []
+    for f in files or []:
+        if isinstance(f, dict):
+            rel, sz = str(f.get("name") or ""), int(f.get("size") or 0)
+        else:
+            rel, sz = str(f[0]), int(f[1])
+        norm_files.append((rel.replace("\\", "/"), sz))
+
+    name_s = str(name or "")
+    anime = bool(ANIME_KEYWORDS.search(name_s))
+    # 排除 sample 片段；BDMV/STREAM 下的 m2ts 是蓝光原盘目录，不算剧集多文件
+    main_vids = [
+        rel for rel, _ in norm_files
+        if VIDEO_EXT.search(rel)
+        and "sample" not in rel.lower()
+        and "bdmv/stream" not in rel.lower()
+        and ".m2ts" not in rel.lower()
+    ]
+    is_tv_by_files = len(main_vids) >= 4 or (len(main_vids) >= 2 and bool(TV_STRONG.search(name_s)))
+    is_tv_by_name = bool(TV_STRONG.search(name_s)) and len(main_vids) >= 1
+
+    has_bdmv = any("bdmv/" in ("/" + rel.lower()) for rel, _ in norm_files)
+
+    if anime:
+        return "anime"
+    if is_tv_by_files or is_tv_by_name:
+        return "tv"
+    if has_bdmv:
+        # 蓝光原盘文件夹（BDMV/STREAM）：名称带 Sxx/Season 等特征才归剧集，否则归电影
+        return "tv" if TV_STRONG.search(name_s) else "movies"
+    if norm_files and (main_vids or RELEASE_HINT.search(name_s)):
+        return "movies"
+    return "unsorted"
+
+
+def planned_j_location(source_save_path: str, orig_save_path: str, name: str, files) -> str:
+    """--organize-j 下计算目标 save_path：仅处理 J 盘源种子，非 J 盘原样返回。
+
+    orig_save_path 来自原 J 盘元数据快照（优先），用于识别原本在 J:\\Godforbid、J:\\Games 的条目。
+    files 为 [(相对路径, 大小)] 或 qB files API 项。
+    """
+    cur_sp = str(source_save_path or "")
+    orig_sp = str(orig_save_path or "") or cur_sp
+    if not cur_sp.upper().startswith("J:") and not orig_sp.upper().startswith("J:"):
+        return cur_sp
+    return J_CATEGORY_DIRS[classify_category_key(orig_sp, name, files)]
 
 
 # ---------------------------------------------------------------------------
@@ -496,7 +582,7 @@ def inner_map_of(anchor_map: dict[str, int]) -> dict[str, int]:
 def match_anchor_siblings(anchor_hash: str, anchor_map: dict[str, int], save_path: str,
                           sig_index: dict[tuple, list[dict]], protected_hashes: set[str],
                           torrent_bytes_loader, stat_cache: dict,
-                          exclude_trackers=()) -> tuple[list[dict], dict]:
+                          exclude_trackers=(), disk_check_path: str | None = None) -> tuple[list[dict], dict]:
     """为一个已核验落盘的锚点种子匹配可安全 skip-hash 的同内容跨站副本。
 
     只接受 `sibling_qb_map == anchor_map`（含根目录的全路径+大小完全一致），
@@ -536,7 +622,7 @@ def match_anchor_siblings(anchor_hash: str, anchor_map: dict[str, int], save_pat
         if sib_map != anchor_map:
             stats["layout_mismatch"] += 1
             continue
-        ok_disk, _ = verify_files_on_disk(save_path, sib_map, stat_cache)
+        ok_disk, _ = verify_files_on_disk(disk_check_path or save_path, sib_map, stat_cache)
         if not ok_disk:
             stats["disk_mismatch"] += 1
             continue
@@ -561,10 +647,43 @@ def is_healthy_seeding(info: dict) -> bool:
 # 执行：主种子迁移 & 跨站辅种恢复
 # ---------------------------------------------------------------------------
 
+def _has_existing_targets(save_path: str, file_map: dict[str, int]) -> bool:
+    return any(full and os.path.exists(full) for full in (_safe_full_path(save_path, rel) for rel in file_map))
+
+
+def set_location_and_wait(client: QBClient, h: str, target_dir: str, amap: dict[str, int],
+                          timeout: float = 180, stat_cache: dict | None = None) -> tuple[bool, str]:
+    """调用 setLocation 让 qB 移动文件到 target_dir，确认状态稳定且磁盘文件大小匹配。"""
+    try:
+        r = client.post("/api/v2/torrents/setLocation", data={"hashes": h.lower(), "location": target_dir})
+        if not is_ok(r):
+            return False, f"setLocation HTTP {r.status_code}"
+    except Exception as exc:
+        return False, f"setLocation 异常: {exc}"
+
+    target_norm = target_dir.replace("/", "\\").rstrip("\\").lower()
+    deadline = time.time() + timeout
+    last_info: dict = {}
+    while time.time() < deadline:
+        cur = query_states(client, [h]).get(h.lower())
+        if cur:
+            last_info = cur
+            sp_norm = str(cur.get("save_path") or "").replace("/", "\\").rstrip("\\").lower()
+            st = cur.get("state", "")
+            if sp_norm == target_norm and st != "moving" and not st.startswith("checking") and cur.get("progress", 0) >= 1.0:
+                ok_disk, _ = verify_files_on_disk(target_dir, amap, stat_cache if stat_cache is not None else {})
+                if ok_disk:
+                    return True, target_dir
+        time.sleep(2.0)
+    return False, f"移动超时或落盘核验未过（最后状态 {last_info.get('state', '未知')}，路径 {last_info.get('save_path', '')}）"
+
+
 def migrate_one_batch(ready_items: list[dict], source_client: QBClient, target_client: QBClient,
                       torrent_dir: Path | None, valid_categories: set,
                       extra_tag: str, remove_from_source: bool,
-                      verify_timeout: float) -> dict:
+                      verify_timeout: float, organize_j: bool = False,
+                      orig_save_map: dict[str, str] | None = None,
+                      moved_roots: set[str] | None = None) -> dict:
     """迁移一批主种子。返回 {migrated: {h: info}, failed: {h: reason}, skipped: {h: reason}}。"""
     hashes = [t["hash"].lower() for t in ready_items]
     src_fresh = query_states(source_client, hashes)
@@ -614,6 +733,46 @@ def migrate_one_batch(ready_items: list[dict], source_client: QBClient, target_c
                 if all(is_source_paused(v) for v in cur.values() if v):
                     break
                 time.sleep(1.0)
+
+            # 1.5) --organize-j：对源端在 J 盘的已完成种子先归位到分类目录，并核验磁盘文件
+            if organize_j and todo:
+                move_cache: dict = {}
+                moved_roots = moved_roots if moved_roots is not None else set()
+                still_todo = []
+                for t in todo:
+                    h = t["hash"].lower()
+                    src_sp = str(t.get("save_path") or "")
+                    orig_sp = (orig_save_map or {}).get(h, "")
+                    try:
+                        _, info = torrent_info_hash_and_info(torrent_payloads[h])
+                        fmap = torrent_qb_file_map(info)
+                    except Exception as exc:
+                        failed[h] = f"解析 .torrent 文件表失败，未移动: {exc}"
+                        source_resume(source_client, [h])
+                        continue
+                    new_sp = planned_j_location(src_sp, orig_sp, t.get("name") or "", list(fmap.items()))
+                    if new_sp.replace("\\", "/").rstrip("/").lower() != src_sp.replace("\\", "/").rstrip("/").lower():
+                        # 防同名根目录相互覆盖：与已规划目录冲突，或磁盘上已有同名但大小不符的文件时不搬动
+                        root_key = (new_sp.lower(), (next(iter(fmap)).split("/")[0] if fmap else h))
+                        conflict = root_key in moved_roots
+                        if not conflict:
+                            probe_disk: dict = {}
+                            pre_ok, _ = verify_files_on_disk(new_sp, fmap, probe_disk)
+                            conflict = (not pre_ok) and _has_existing_targets(new_sp, fmap)
+                        if conflict:
+                            failed[h] = f"目标目录 {new_sp} 存在同名根目录冲突，已留源端暂停保护"
+                            source_resume(source_client, [h])
+                            continue
+                        ok_mv, mv_msg = set_location_and_wait(source_client, h, new_sp, fmap, timeout=verify_timeout, stat_cache=move_cache)
+                        if not ok_mv:
+                            failed[h] = f"归位到 {new_sp} 失败: {mv_msg}"
+                            source_resume(source_client, [h])
+                            continue
+                        moved_roots.add(root_key)
+                    t["save_path"] = new_sp
+                    still_todo.append(t)
+                todo = still_todo
+                todo_hashes = [t["hash"].lower() for t in todo]
 
             # 2) 目标端若残留同名 hash（如旧的 missingFiles），先 deleteFiles=false 删除并等收敛
             existing_on_target = [h for h in todo_hashes if h in target_cur]
@@ -830,6 +989,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--execute", action="store_true", help="真正执行迁移与辅种恢复（不加则只预演）")
     p.add_argument("--remove-from-source", action="store_true", help="主种子确认在目标端做种后，从源端移除（deleteFiles=false，保留数据）；默认只保持暂停")
     p.add_argument("--no-cross-seed", action="store_true", help="只迁移主种子，不做跨站辅种恢复")
+    p.add_argument("--organize-j", action="store_true",
+                   help="迁移前先把 J 盘源种子用 setLocation 归位到 J:\\Movies、J:\\TV、J:\\Anime、J:\\Godforbid、J:\\Games（非 J 盘不动），跨站辅种自动跟随锚点目录")
     p.add_argument("--skip-main-migrate", action="store_true", help="跳过主种子迁移，只做跨站辅种恢复（配合目标端已在做种的锚点）")
     p.add_argument("--extra-tag", default="", help="给恢复的种子额外追加的标签（默认留空，仅保留原标签）")
     p.add_argument("--batch-size", type=int, default=10, help="主种子每批迁移个数，默认 10")
@@ -892,20 +1053,40 @@ def main() -> int:
     target_cats_raw = target_client.get("/api/v2/torrents/categories").json()
     valid_categories = set(target_cats_raw.keys()) if isinstance(target_cats_raw, dict) else set()
 
+    j_meta = json.loads(args.j_meta.read_text(encoding="utf-8")) if args.j_meta and args.j_meta.exists() else []
+    orig_save_map = {str(x["hash"]).lower(): str(x.get("save_path") or "") for x in j_meta if x.get("hash")}
+
     # 1) 迁移主种子
     migrated_count = 0
     failed_main: dict[str, str] = {}
+    planned_sp_map: dict[str, str] = {}
+    if args.organize_j and ready:
+        cat_stat: dict[str, int] = {}
+        for t in ready:
+            h = t["hash"].lower()
+            try:
+                fs = source_client.get("/api/v2/torrents/files", params={"hash": h}).json()
+                fmap = qb_files_map(fs)
+            except Exception:
+                fmap = {}
+            nsp = (planned_j_location(t.get("save_path") or "", orig_save_map.get(h, ""),
+                                      t.get("name") or "", list(fmap.items())) if fmap else (t.get("save_path") or ""))
+            planned_sp_map[h] = nsp
+            cat_stat[nsp] = cat_stat.get(nsp, 0) + 1
+        print(f"--organize-j 分类落点预览（仅当前源端已完成项）: {dict(sorted(cat_stat.items()))}")
     if not args.skip_main_migrate:
         hashes_ready = [t["hash"].lower() for t in ready]
         tgt_states = query_states(target_client, hashes_ready) if hashes_ready else {}
         already_on_tgt = sum(1 for h in hashes_ready if is_healthy_seeding(tgt_states.get(h, {})))
         print(f"待迁移 {len(ready)} 个中，目标端已有健康做种 {already_on_tgt} 个，需执行迁移 {len(ready) - already_on_tgt} 个")
         if args.execute:
+            moved_roots: set = set()
             for idx, batch in enumerate(chunked(ready, max(1, args.batch_size)), 1):
                 print(f"[主种子迁移] 第 {idx} 批（{len(batch)} 个）...", flush=True)
                 res = migrate_one_batch(
                     batch, source_client, target_client, args.torrent_dir,
                     valid_categories, args.extra_tag, args.remove_from_source, args.verify_timeout,
+                    organize_j=args.organize_j, orig_save_map=orig_save_map, moved_roots=moved_roots,
                 )
                 migrated_count += len(res["migrated"])
                 failed_main.update(res["failed"])
@@ -946,7 +1127,7 @@ def main() -> int:
             # 纯预演：把「即将被迁移的源端已完成项」模拟成未来锚点估算辅种数
             for t in ready:
                 ah = t["hash"].lower()
-                sp = t.get("save_path") or ""
+                sp = planned_sp_map.get(ah) or (t.get("save_path") or "")
                 if prefix_up and not sp.upper().startswith(prefix_up):
                     continue
                 try:
@@ -956,7 +1137,7 @@ def main() -> int:
                 except Exception:
                     disk_reject += 1
                     continue
-                ok_disk, _ = verify_files_on_disk(sp, amap, stat_cache)
+                ok_disk, _ = verify_files_on_disk(t.get("save_path") or sp, amap, stat_cache)
                 if not ok_disk:
                     disk_reject += 1
                     continue
@@ -964,7 +1145,6 @@ def main() -> int:
         if disk_reject:
             print(f"  [注意] {disk_reject} 个候选锚点因文件读取或磁盘大小核验未通过，不用于跨站辅种")
 
-        j_meta = json.loads(args.j_meta.read_text(encoding="utf-8")) if args.j_meta and args.j_meta.exists() else []
         sig_index = build_j_signature_index(j_meta)
         print(f"原 J 盘元数据: {len(j_meta)} 个种子，签名桶 {len(sig_index)} 个；当前可用锚点 {len(anchor_maps)} 个")
 
@@ -981,9 +1161,10 @@ def main() -> int:
             print(f"[跨站辅种] 计划 {cross_summary.get('planned')} 个，已恢复 {cross_summary.get('restored')} 个，"
                   f"本就在做种跳过 {cross_summary.get('already_seeding_skipped', 0)} 个，失败 {len(cross_summary.get('failed', {}))} 个")
         else:
+            real_sp_map = {t["hash"].lower(): (t.get("save_path") or "") for t in ready}
             cross_summary = restore_cross_seeds_dry_run(
                 anchor_maps, protected, sig_index, target_client, args.torrent_dir, args.max_cross_seed,
-                exclude_trackers=exclude_patterns,
+                exclude_trackers=exclude_patterns, disk_root_overrides=real_sp_map,
             )
             print(f"[跨站辅种预演] 匹配到同布局兄弟 {cross_summary.get('planned')} 个，其中需恢复 {cross_summary.get('need_restore')} 个、"
                   f"目标端已在做种跳过 {cross_summary.get('already_seeding_skipped', 0)} 个")
@@ -1010,7 +1191,7 @@ def main() -> int:
 
 
 def restore_cross_seeds_dry_run(anchor_maps, protected, sig_index, target_client, torrent_dir, max_cross_seed,
-                                exclude_trackers=()) -> dict:
+                                exclude_trackers=(), disk_root_overrides=None) -> dict:
     """预演跨站辅种计划（不改动目标端任何状态）。"""
     stat_cache: dict = {}
 
@@ -1025,7 +1206,8 @@ def restore_cross_seeds_dry_run(anchor_maps, protected, sig_index, target_client
     for ah in sorted(anchor_maps):
         sp, amap = anchor_maps[ah]
         matched, st = match_anchor_siblings(
-            ah, amap, sp, sig_index, protected | claimed, loader, stat_cache, exclude_trackers=exclude_trackers
+            ah, amap, sp, sig_index, protected | claimed, loader, stat_cache, exclude_trackers=exclude_trackers,
+            disk_check_path=(disk_root_overrides or {}).get(ah, sp),
         )
         for k, v in st.items():
             total_match_stats[k] += v

@@ -399,6 +399,7 @@ python qbtools/qbittorrent-tracker-tagger.py --host http://127.0.0.1:8080 --user
 4. **源端清理**：默认迁移成功后源端仅保持暂停（不删任务也不删文件）；加 `--remove-from-source` 才会在确认目标端做种后从源端移除（`deleteFiles=false`，保留磁盘数据）。
 5. **跨站辅种严格核验**：以目标端已健康做种的锚点为基准，找原 J 盘元数据（`_jdrive_torrents.json`）中内层文件签名相同的兄弟种子，再解析 `.torrent` 要求含根目录的全相对路径+字节大小与目标端 `torrents/files` 完全一致，并逐个 stat 磁盘文件确认存在且大小一致。已经健康做种的兄弟种子不动。
 6. **分片查询与限速**：目标端状态查询按 `hashes` 每片 50 个精确查询，不拉全量（4 万种子约 89MB）；跨站辅种默认每批 20 个、批间隔 3 秒，避免 announce 洪峰触发 tracker 限流。
+7. **J 盘按类型分目录（`--organize-j`）**：对源端位于 `J:` 的已完成种子，在暂停源端后、加入目标端前调用 `setLocation` 归位到 `J:\Movies`、`J:\TV`、`J:\Anime`（原本在 `J:\Godforbid`、`J:\Games` 的按原元数据快照保留原分类），非 J 盘种子不移动。分类由公共函数 `classify_category_key`（文件扩展名、`BDMV` 蓝光原盘识别、`Sxx/Season` 剧集特征与动漫标签关键词）判定，与保种价值清单共用同一规则。移动后轮询确认 `save_path` 已变更、状态稳定且逐文件磁盘大小核验通过才继续迁移；同名根目录冲突或移动失败则不搬迁并 resume 回源端保护。跨站辅种从目标端读取锚点 `save_path`，自动共享分类目录。
 
 ### 常用命令
 
@@ -414,6 +415,9 @@ python qbtools/qbittorrent-migrate-restore.py --execute --remove-from-source
 
 # 4) 主种子之前已迁好，只补跨站辅种
 python qbtools/qbittorrent-migrate-restore.py --execute --skip-main-migrate
+
+# 5) J 盘迁移时按类型分目录（先 setLocation 归位再迁回 5.3.0，跨站辅种跟随分类目录）
+python qbtools/qbittorrent-migrate-restore.py --execute --organize-j
 ```
 
 鉴权与文件参数：`--source-host`（默认 `http://127.0.0.1:9092`）/`--source-username`/`--source-password`；目标端默认读 5.3.0 便携版 ini 里的 `APIKey` 走 Bearer token（也可用 `--target-token` 或 `--target-host` 覆盖）；`--plan-file` 可重复传入多个下载计划 JSON（含 `orig_hash`），这些计划内 hash 即使尚未下完也不会被当作跨站辅种提前加到目标端。

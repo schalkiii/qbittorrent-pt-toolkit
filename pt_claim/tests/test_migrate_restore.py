@@ -201,6 +201,61 @@ class TrackerExcludeTests(unittest.TestCase):
             self.assertEqual(stats["tracker_excluded"], 1)
 
 
+class OrganizeJTests(unittest.TestCase):
+    def test_classify_category_rules(self):
+        self.assertEqual(mr.classify_category_key("J:\\Godforbid", "Movie.2024.1080p.mkv", []), "godforbid")
+        self.assertEqual(mr.classify_category_key("J:\\Games", "SomeGame", [("game.exe", 10)]), "games")
+        tv_files = [(f"ep{i}.mkv", 100) for i in range(6)]
+        self.assertEqual(mr.classify_category_key("J:\\Download", "Show", tv_files), "tv")
+        anime_name = "[LoliHouse] Show - 01 [1080p]"
+        self.assertEqual(mr.classify_category_key("J:\\Download", anime_name, [("ep01.mkv", 100)]), "anime")
+        # 蓝光原盘：BDMV/STREAM 下的 m2ts 不算剧集文件数；非剧集名归 movies
+        bd_files = [("BDMV/STREAM/00001.m2ts", 10**9), ("BDMV/STREAM/00002.m2ts", 10**9)]
+        self.assertEqual(mr.classify_category_key("J:\\Download", "BLADES_HKG_BD-CMCT", bd_files), "movies")
+        self.assertEqual(mr.classify_category_key("J:\\Download", "SomeShow.S01.BluRay", bd_files), "tv")
+        self.assertEqual(mr.classify_category_key("J:\\Download", "PlainMovie.2024.1080p.BluRay", [("a.mkv", 5)]), "movies")
+
+    def test_planned_j_location(self):
+        self.assertEqual(mr.planned_j_location("K:\\Download", "K:\\Download", "Game", [("a.exe", 1)]), "K:\\Download")
+        self.assertEqual(mr.planned_j_location("J:\\Download", "J:\\Games", "Game", [("a.exe", 1)]), "J:\\Games")
+        self.assertEqual(mr.planned_j_location("J:\\Download", "", "M.2024.1080p.BluRay", [("m.mkv", 1)]), "J:\\Movies")
+
+    def _run_batch(self, mv_ok):
+        h = "a" * 40
+        raw = _make_torrent("Movie.2024.1080p.BluRay", files=[("m.mkv", 1000)])
+        item = {"hash": h, "name": "Movie.2024.1080p.BluRay", "save_path": "J:\\Download", "tags": ""}
+        src_state = {h: {"hash": h, "save_path": "J:\\Movies", "progress": 1.0, "state": "pausedUP", "upspeed": 0}}
+        s_client, t_client = mock.Mock(), mock.Mock()
+        t_client.post.return_value = mock.Mock(status_code=200, text="Ok.", content=b"Ok.")
+        with mock.patch.object(mr, "query_states", side_effect=lambda cli, hs, **kw: dict(src_state) if cli is s_client else {}), \
+                mock.patch.object(mr, "export_torrent_bytes", return_value=raw), \
+                mock.patch.object(mr, "source_pause") as sp_pause, \
+                mock.patch.object(mr, "source_resume") as sp_resume, \
+                mock.patch.object(mr, "set_location_and_wait", return_value=(mv_ok, "J:\\Movies" if mv_ok else "超时")) as slw, \
+                mock.patch.object(mr, "add_seed_mode_torrent", return_value=(True, "Ok.")) as add_t, \
+                mock.patch.object(mr, "verify_target_seeding", return_value={h: (True, "uploading")}):
+            res = mr.migrate_one_batch([item], s_client, t_client, None, set(), "", False, 10, organize_j=True)
+        self.assertEqual(sp_pause.call_count, 1)
+        return res, add_t, sp_resume, slw
+
+    def test_organize_j_moves_then_adds_to_category_dir(self):
+        res, add_t, sp_resume, slw = self._run_batch(True)
+        h = "a" * 40
+        self.assertIn(h, res["migrated"])
+        self.assertEqual(res["failed"], {})
+        self.assertEqual(add_t.call_args.args[2], "J:\\Movies")
+        self.assertEqual(slw.call_args.args[2], "J:\\Movies")
+        sp_resume.assert_not_called()
+
+    def test_organize_j_move_failure_skips_add_and_resumes_source(self):
+        res, add_t, sp_resume, slw = self._run_batch(False)
+        h = "a" * 40
+        self.assertIn(h, res["failed"])
+        add_t.assert_not_called()
+        self.assertTrue(sp_resume.called)
+        self.assertEqual(slw.call_count, 1)
+
+
 class QBAuthLegacyCookieTests(unittest.TestCase):
     def test_qb46_sid_cookie_accepted(self):
         import qb_auth
