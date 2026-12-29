@@ -190,11 +190,25 @@ def _site_link(name: str, url: str) -> str:
     return clean
 
 
+_PARTIAL_BLOCKS = ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")  # 1/8 ~ 7/8 左填充块
+
+
 def _progress_bar(pct: float, width: int = 10) -> str:
-    """用等宽 emoji 方块做进度条（比 █░ 在非等宽字体下对齐稳定得多）。"""
-    pct = max(0.0, min(100.0, pct))
-    filled = round(pct / 100 * width)
-    return "🟩" * filled + "⬜" * (width - filled)
+    """10 格窄块进度条（1/8 细分精度），所有字符都来自 Block Elements，总宽仅约 80px 不换行。"""
+    pct = max(0.0, min(100.0, float(pct)))
+    eighths = round(pct / 100.0 * width * 8)
+    eighths = max(0, min(width * 8, eighths))
+    if pct > 0 and eighths == 0:
+        eighths = 1  # 极小非零进度（如 0.20%）保留一个最细刻度，不显示成纯空条
+    full, rem = divmod(eighths, 8)
+    if rem:
+        return "█" * full + _PARTIAL_BLOCKS[rem] + "░" * (width - full - 1)
+    return "█" * full + "░" * (width - full)
+
+
+def _progress_cell(pct: float) -> str:
+    """进度条与百分比合到同一单元格：行内代码强制等宽字体并带轨道底色，紧贴数值一眼对应。"""
+    return f"`{_progress_bar(pct)}` {float(pct):.2f}%"
 
 
 def _md_text(content: str, notation: bool = False) -> dict:
@@ -314,7 +328,7 @@ def build_site_free_card(results: list, generated: str, source_label: str,
     else:
         elements.append(_md_text("近期暂无预告中的站免窗口。"))
 
-    # 3) 站免池 / 捐赠进度（进度条放独立列，百分比右对齐）
+    # 3) 站免池 / 捐赠进度（两列布局：进度列分到半宽，等宽块条+百分比同行不折行）
     pools = groups["progress"] + groups["pool"]
     if pools:
         with_pct = [r for r in pools if r.progress is not None or r.pool_progress is not None]
@@ -325,8 +339,8 @@ def build_site_free_card(results: list, generated: str, source_label: str,
             rows = []
             for r in with_pct[:MAX_POOL_ROWS]:
                 pct = float(r.progress if r.progress is not None else r.pool_progress)
-                rows.append([_site_link(r.name, r.url), _progress_bar(pct), f"{pct:.2f}%"])
-            elements.append(_md_table(["站点", "进度", "百分比"], ["left", "left", "left"], rows))
+                rows.append([_site_link(r.name, r.url), _progress_cell(pct)])
+            elements.append(_md_table(["站点", "进度"], ["left", "left"], rows))
             if len(with_pct) > MAX_POOL_ROWS:
                 elements.append(_md_text(f"其余 {len(with_pct) - MAX_POOL_ROWS} 个进度项见报告", notation=True))
         if without_pct:

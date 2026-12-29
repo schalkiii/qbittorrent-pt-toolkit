@@ -100,9 +100,33 @@ class FeishuNotifyTests(unittest.TestCase):
         self.assertIn("仅指定站点", card["header"]["title"]["content"])
         text_all = json.dumps(card, ensure_ascii=False)
         self.assertIn("其余 5 个站免站点详见本地报告", text_all)
-        self.assertIn("🟩" * 8, text_all)
+        self.assertIn("`████████░░` 80.30%", text_all)
         self.assertIn("HTTP 521", text_all)
         self.assertNotIn("站00|测", text_all)  # 竖线已转义，避免破坏 Markdown 表格
+
+    def test_progress_bar_precision_width_and_cell(self):
+        self.assertEqual(fn._progress_bar(100.0), "█" * 10)
+        self.assertEqual(fn._progress_bar(0.0), "░" * 10)
+        self.assertEqual(fn._progress_bar(-5.0), "░" * 10)
+        self.assertEqual(fn._progress_bar(150.0), "█" * 10)
+        # 97.93% -> 78/80 格 -> 9 整格 + 6/8（▊）
+        self.assertEqual(fn._progress_bar(97.93), "█████████▊")
+        self.assertEqual(fn._progress_bar(81.30), "████████▏░")
+        self.assertEqual(fn._progress_bar(7.43), "▊░░░░░░░░░")
+        self.assertEqual(fn._progress_bar(0.20), "▏░░░░░░░░░")  # 非零小进度保留极细刻度
+        for pct in (0, 0.01, 12.3, 33.33, 50, 66.7, 99.99, 100):
+            bar = fn._progress_bar(pct)
+            self.assertEqual(len(bar), 10, bar)
+        cell = fn._progress_cell(97.93)
+        self.assertEqual(cell, "`█████████▊` 97.93%")
+        # 进度表应为两列（站点 | 进度），不再单列 10 个 emoji
+        results = [_result("池站", "pool", pool_progress=61.8)]
+        card = fn.build_site_free_card(results, "2026-12-30 01:00:00", "t", now=datetime(2026, 12, 30, 1, 0, 0))
+        tables = [e["content"] for e in card["body"]["elements"] if e["tag"] == "markdown" and "| 站点 |" in e["content"]]
+        pool_md = next(t for t in tables if "61.80%" in t)
+        self.assertTrue(pool_md.splitlines()[0] == "| 站点 | 进度 |")
+        self.assertNotIn("🟩", pool_md)
+        self.assertNotIn("⬜", pool_md)
 
     def test_card_blue_when_no_active_or_upcoming(self):
         results = [_result("普通站", "none")]
