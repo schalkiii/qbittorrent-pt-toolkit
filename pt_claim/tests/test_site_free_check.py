@@ -101,6 +101,36 @@ class SiteFreeCheckTests(unittest.TestCase):
         self.assertTrue(info["has_pool"])
         self.assertEqual(info["pool_href"], "https://example.org/freeleech_pool.php")
 
+    def _resp(self, status_code: int, body: str = "") -> sfc.requests.Response:
+        r = sfc.requests.Response()
+        r.status_code = status_code
+        r._content = body.encode("utf-8")
+        r.encoding = "utf-8"
+        r.url = "https://my.example.com/"
+        return r
+
+    def test_check_site_retries_transient_503(self):
+        from unittest import mock
+        ok_html = '<div>退出</div><div>全站 [Free] 生效中！时间：2026-12-25 08:00:00 ~ 2027-02-28 23:59:59</div>'
+        seq = [self._resp(503, "Service Unavailable"), self._resp(200, ok_html)]
+        raw_site = {"name": "我的pt", "url": "https://my.example.com", "cookie": ""}
+        with mock.patch.object(sfc.requests, "get", side_effect=seq) as mg, \
+                mock.patch.object(sfc.time, "sleep", return_value=None):
+            res = sfc.check_site(raw_site, timeout=10, days_ahead=60, retries=2)
+        self.assertEqual(mg.call_count, 2)
+        self.assertEqual(res.status, "active")
+        self.assertEqual(res.active_until, "2027-02-28 23:59")
+
+    def test_check_site_persistent_503_marks_error_after_retries(self):
+        from unittest import mock
+        raw_site = {"name": "测试站", "url": "https://my.example.com", "cookie": ""}
+        with mock.patch.object(sfc.requests, "get", return_value=self._resp(503)) as mg, \
+                mock.patch.object(sfc.time, "sleep", return_value=None):
+            res = sfc.check_site(raw_site, timeout=10, days_ahead=60, retries=1)
+        self.assertEqual(mg.call_count, 2)
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.error, "HTTP 503")
+
 
 if __name__ == "__main__":
     unittest.main()
